@@ -1,0 +1,30 @@
+# Machine-side handoff
+
+Extend the existing LOS station bridge to handle `operation: "release"` using the [station API contract](station-api.md). Reuse the station's enrollment, check-in, acknowledgement and multipart result client. Resolve the original local pledged session by string `job.loan_id`, retain `job.job_id` across restarts, and compare the observed packet to string `job.expected_packet_number` with leading zeros intact.
+
+Open **Release tare** for the original session. Use the local `POST /api/tare-captures` with `{"mode":"release","session_ref":123}`, substituting the original session's numeric reference. Show the expected packet and captured identifiers, measured grams and photo. Require machine verification `MATCH` and operator confirmation. Upload the observed `packet_id`, scanner barcode, printed packet number, verification fields, measured grams, timezone-aware capture time and photo under the release job ID. Keep a durable copy of the confirmed manifest and photo until HTTP 200. Retry the same bytes after a timeout. Treat `duplicate: true` as success. Show HTTP 422 details and let the operator correct and recapture on the same job. If local confirmation blocks recapture after LOS rejection, provide a corrective path for the rejected release while retaining the original pledge. Leave the loan closure action in LOS.
+
+## Physical release test
+
+Status is pending installation of the updated machine bridge on the physical station.
+
+1. Install the bridge update. Point it at the existing LOS API base URL and use the enrolled station ID and credential. Stop any simulator using that enrollment. Confirm that the station shows **Online** under **Stations**.
+2. In LOS create a fictional loan, select **Capture Jewellery**, then finish jewellery on the machine. In LOS select **Capture Pledge Tare** and confirm a verified pledge for a labelled test packet on the same station. Check that LOS makes the loan **Active**.
+3. Open **Loan Closure**. Search for the exact packet number, including any leading zeros, and open the loan. Compare the packet against the displayed original packet number, weight, capture time and photo. Check that **Close Loan** is disabled. Select **Capture Release Tare** and record the release job ID from the station bridge log. Check that the bridge resumes the original local session and shows the expected packet.
+4. Present a different labelled test packet and check that the machine rejects it for that release job. In LOS the loan should stay **Active** with **Close Loan** disabled. Present the original packet on the same job. Check that the station displays `MATCH`, then review the release photo and measured weight and confirm the capture.
+5. Verify the bridge receives HTTP 200 and LOS shows verified release evidence with the correct packet identifiers, weight, capture time and photo. Confirm the loan stays **Active** until you select **Close Loan** and accept the LOS prompt.
+6. Reopen the loan from **Loan register**. Check **Closed**, the operator and closure time, and that jewellery, pledge and release evidence still open. If the bridge supports a replay command, replay the confirmed upload and verify HTTP 200 with `duplicate: true` and the same completion time.
+
+Use the agreed test handling for the packet during this check. Weight is recorded for review. Weight-based acceptance is pending agreement on the physical tare procedure and tolerance.
+
+## Prompt for the machine-side coding agent
+
+> Update the existing EMBSYS Weight Scale Automation LOS bridge to support cancellation and revocation of pledge and release tare. Work in the machine repository and reuse its enrolled station, background polling, capture UI and durable upload queue. Follow the updated LOS station API contract in `docs/station-api.md`. All routes below are relative to `/api/v1`.
+>
+> Poll `POST /station/check-in` about every three seconds, including during tare capture, operator confirmation and upload retries. Process `cancellation` before using `job`. Only open a queued workflow after `POST /station/jobs/{job_id}/acknowledge` returns status `acknowledged`. Treat a cancelled acknowledgement or an HTTP 410 from the result endpoint as terminal for that job. Resume an acknowledged assignment by its exact job ID after restarting.
+>
+> When a cancellation arrives, match it by the exact job ID and stop its tare capture, scanner callbacks, confirmation UI and upload retries. Invalidate unsent results for that job and ignore late callbacks. Preserve the original jewellery session and earlier accepted evidence. If the local app finalizes tare before LOS accepts it, roll back or mark that job's provisional tare record as cancelled so the same loan can be retried. Return the machine to its normal idle screen and mode. After cleanup succeeds, call `POST /station/jobs/{job_id}/acknowledge-cancellation` with the existing station headers. Make cleanup and acknowledgement safe to repeat after disconnects, timeouts, crashes and already-completed cleanup. Suppress uploads for the cancelled ID across restarts. Keep polling for the next assignment. A retry for the same loan will use a new job ID.
+>
+> Continue sending real group photo files as `group_photos` in the jewellery manifest, including their capture time and measured combined weight when available. Continue sending the machine-generated PDF under the jewellery manifest's `station_pdf` file reference. LOS renders saved evidence in its own report and offers the original station PDF as a separate download. Preserve the existing packet verification, operator confirmation, and result replay behavior.
+>
+> Verify queued cancellation before acknowledgement, revocation during both pledge and release capture, revocation during confirmation and upload retry, offline/restart recovery, duplicate reset acknowledgements, and the race between cancellation and an accepted result. Show that the station returns to idle, that a late upload cannot update the wrong loan, and that a new request for either the same or another loan works. End with a physical station test using fictional loans and test packets.

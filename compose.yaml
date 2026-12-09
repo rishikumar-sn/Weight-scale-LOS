@@ -1,0 +1,41 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: embsys_los
+      POSTGRES_USER: los
+      POSTGRES_PASSWORD: ${LOS_DB_PASSWORD:?Run python3 scripts/init-env.py first}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U los -d embsys_los"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  build-web:
+    build: ./frontend
+    volumes:
+      - web:/output
+
+  los:
+    build: ./backend
+    env_file: .env
+    environment:
+      LOS_DATABASE_URL: postgresql://los:${LOS_DB_PASSWORD}@db:5432/embsys_los
+      LOS_WEB_DIR: /web
+    volumes:
+      - web:/web:ro
+    ports:
+      - "${LOS_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      build-web:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  database:
+  web:

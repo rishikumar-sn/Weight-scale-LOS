@@ -1,0 +1,166 @@
+code,name,district_group
+BM1937,Chennai – TVK Nagar,Chennai and surrounding areas
+BM2349,Chennai – Royapuram,Chennai and surrounding areas
+BM2454,Chennai – Thiruvallur JN Road,Chennai and surrounding areas
+BM3459,Chennai – Arakkonam,Chennai and surrounding areas
+BM4281,Chennai – Virugambakkam,Chennai and surrounding areas
+BM4513,Chennai – Perambur MPM Street,Chennai and surrounding areas
+BM4548,Chennai – Chengalpet,Chennai and surrounding areas
+BM4549,Chennai – Urapakkam,Chennai and surrounding areas
+BM6361,Chennai – Kovilambakkam,Chennai and surrounding areas
+BM6553,Chennai – Karayanchavadi,Chennai and surrounding areas
+BM6632,Chennai – West Saidapet,Chennai and surrounding areas
+BM7260,Chennai – Maduranthakam,Chennai and surrounding areas
+BM7676,Chennai – Kalpakkam,Chennai and surrounding areas
+BM2015,Coimbatore – Mettupalayam Road,"Coimbatore, Tiruppur and Nilgiris"
+BM2125,Coimbatore – Ukkadam,"Coimbatore, Tiruppur and Nilgiris"
+BM2282,Coimbatore – Avinashi Sundaram Street,"Coimbatore, Tiruppur and Nilgiris"
+BM3548,Coimbatore – Papanaickenpalayam,"Coimbatore, Tiruppur and Nilgiris"
+BM4552,Coimbatore – Mettupalayam Nilgiris,"Coimbatore, Tiruppur and Nilgiris"
+BM7228,Coimbatore – Kuniyamuthur,"Coimbatore, Tiruppur and Nilgiris"
+BM7568,Coimbatore – Ramanathapuram,"Coimbatore, Tiruppur and Nilgiris"
+BM2169,Pollachi – United Mahal Building,"Coimbatore, Tiruppur and Nilgiris"
+BM2336,Pollachi – Udumalpet,"Coimbatore, Tiruppur and Nilgiris"
+BM2290,Tiruppur – Palladam Road,"Coimbatore, Tiruppur and Nilgiris"
+BM2197,Kotagiri – ANS Complex,"Coimbatore, Tiruppur and Nilgiris"
+BM1784,Madurai – Anna Nagar,Madurai
+BM1822,Madurai – South Veli Street,Madurai
+BM1841,Madurai – Villapuram,Madurai
+BM1842,Madurai – Thattaneri Main Road,Madurai
+BM1986,Madurai – BB Kulam,Madurai
+BM1989,Madurai – Thiru Nagar,Madurai
+BM2115,Madurai – Palanganatham,Madurai
+BM2116,Madurai – Anupanadi,Madurai
+BM2170,Madurai – Othakadai,Madurai
+BM2171,Madurai – Thirumangalam,Madurai
+BM3149,Madurai – Usilampatti Periyar Road,Madurai
+BM3150,Madurai – Chekkanurani,Madurai
+BM7145,Madurai – Sholavandan,Madurai
+BM1785,Trichy – Palakarai,Trichy
+BM1789,Trichy – Chintamani,Trichy
+BM1797,Trichy – Toll Gate,Trichy
+BM1798,Trichy – Kattur,Trichy
+BM1947,Trichy – Musiri,Trichy
+BM1948,Trichy – Pudhupalam,Trichy
+BM2872,Trichy – Srinivasa Nagar,Trichy
+BM5247,Trichy – Sundar Nagar Main Road,Trichy
+BM6716,Trichy – Thiruverumbur,Trichy
+BM2671,Manapparai – Kovilpatti Road,Trichy
+BM2546,Vaiyampatti – Railway Station Road,Trichy
+BM2052,Salem – Alagapuram,"Salem, Namakkal and Erode"
+BM2564,Salem – Mettur Dam,"Salem, Namakkal and Erode"
+BM4782,Salem – Kumarasamyapatti,"Salem, Namakkal and Erode"
+BM6886,Salem – Thammampatti,"Salem, Namakkal and Erode"
+BM6888,Salem – Attur Narasingapuram,"Salem, Namakkal and Erode"
+BM6889,Salem – Yercaud,"Salem, Namakkal and Erode"
+BM6890,Salem – Veeraganur,"Salem, Namakkal and Erode"
+BM6897,Salem – Thalaivasal,"Salem, Namakkal and Erode"
+BM7211,Salem – Edappadi,"Salem, Namakkal and Erode"
+BM7636,Salem – Jalakandapuram,"Salem, Namakkal and Erode"
+BM2547,Namakkal – Rangar Sannathi Street,"Salem, Namakkal and Erode"
+BM7853,Tiruchengode,"Salem, Namakkal and Erode"
+BM1984,Erode – Municipal Colony,"Salem, Namakkal and Erode"
+BM6720,Erode – Karungalpalayam Cauvery Road,"Salem, Namakkal and Erode"
+BM7210,Erode – Bhavani,"Salem, Namakkal and Erode"
+BM7494,Erode – Perundurai,"Salem, Namakkal and Erode"
+BM2541,Dharmapuri – Four Road Signal,"Dharmapuri, Krishnagiri and Hosur"
+BM4564,Dharmapuri – Harur Bazaar Street,"Dharmapuri, Krishnagiri and Hosur"
+BM7410,Dharmapuri – Pennagaram,"Dharmapuri, Krishnagiri and Hosur"
+BM7411,Dharmapuri – Morappur,"Dharmapuri, Krishnagiri and Hosur"
+BM7413,Dharmapuri – Bommidi,"Dharmapuri, Krishnagiri and Hosur"
+BM7451,Dharmapuri – Kambainallur,"Dharmapuri, Krishnagiri and Hosur"
+BM7690,Dharmapuri – Papparapatti,"Dharmapuri, Krishnagiri and Hosur"
+BM7735,Dharmapuri – Marandahalli,"Dharmapuri, Krishnagiri and Hosur"
+BM2612,Krishnagiri – Sub Jail Road,"Dharmapuri, Krishnagiri and Hosur"
+BM4565,Krishnagiri – Bagalur Hosur Main Road,"Dharmapuri, Krishnagiri and Hosur"
+BM6899,Krishnagiri – Kaveripattinam,"Dharmapuri, Krishnagiri and Hosur"
+BM7407,Krishnagiri – Pochampalli,"Dharmapuri, Krishnagiri and Hosur"
+BM7449,Krishnagiri – Shoolagiri,"Dharmapuri, Krishnagiri and Hosur"
+BM7467,Krishnagiri – Veppanapalli,"Dharmapuri, Krishnagiri and Hosur"
+BM7575,Krishnagiri – Rayakottai Road,"Dharmapuri, Krishnagiri and Hosur"
+BM8013,Krishnagiri – Kelamangalam,"Dharmapuri, Krishnagiri and Hosur"
+BM2783,Hosur – Bagalur Road,"Dharmapuri, Krishnagiri and Hosur"
+BM2784,Hosur – Rayakottai Road,"Dharmapuri, Krishnagiri and Hosur"
+BM3663,Palacode – MG Road,"Dharmapuri, Krishnagiri and Hosur"
+BM2334,Tirunelveli – Melapalayam,"Tirunelveli, Tenkasi and Thoothukudi"
+BM2335,Tirunelveli – Thiruchendur Road,"Tirunelveli, Tenkasi and Thoothukudi"
+BM2418,Tirunelveli – Kadayam,"Tirunelveli, Tenkasi and Thoothukudi"
+BM3063,Tirunelveli – Alankulam,"Tirunelveli, Tenkasi and Thoothukudi"
+BM5906,Tirunelveli – Valliyur,"Tirunelveli, Tenkasi and Thoothukudi"
+BM7823,Tirunelveli – Nanguneri,"Tirunelveli, Tenkasi and Thoothukudi"
+BM5992,Ambasamudram,"Tirunelveli, Tenkasi and Thoothukudi"
+BM7655,Kudankulam,"Tirunelveli, Tenkasi and Thoothukudi"
+BM2332,Tenkasi – South Masi Street,"Tirunelveli, Tenkasi and Thoothukudi"
+BM7938,Tenkasi – Vasudevanallur,"Tirunelveli, Tenkasi and Thoothukudi"
+BM8097,Tenkasi – Sengottai,"Tirunelveli, Tenkasi and Thoothukudi"
+BM6780,Kadayanallur – Krishnapuram,"Tirunelveli, Tenkasi and Thoothukudi"
+BM6598,Pavoorchatram – Kadayam Road,"Tirunelveli, Tenkasi and Thoothukudi"
+BM2465,Puliangudi – Tenkasi Main Road,"Tirunelveli, Tenkasi and Thoothukudi"
+BM2955,Sankarankoil – North Car Street,"Tirunelveli, Tenkasi and Thoothukudi"
+BM7939,Sivagiri,"Tirunelveli, Tenkasi and Thoothukudi"
+BM2339,Tuticorin – Palayamkottai Road,"Tirunelveli, Tenkasi and Thoothukudi"
+BM7374,Tuticorin – Udangudi,"Tirunelveli, Tenkasi and Thoothukudi"
+BM7582,Thoothukudi – Sathankulam,"Tirunelveli, Tenkasi and Thoothukudi"
+BM2813,Thanjavur – Medical College Road,"Thanjavur, Tiruvarur and Mayiladuthurai"
+BM3617,Thanjavur – South Main Street,"Thanjavur, Tiruvarur and Mayiladuthurai"
+BM4574,Thanjavur – Thiruvaiyaru,"Thanjavur, Tiruvarur and Mayiladuthurai"
+BM7576,Thanjavur – Thirukattupalli,"Thanjavur, Tiruvarur and Mayiladuthurai"
+BM207,Kumbakonam – Moorthy Road,"Thanjavur, Tiruvarur and Mayiladuthurai"
+BM6884,Kumbakonam – TSR,"Thanjavur, Tiruvarur and Mayiladuthurai"
+BM560,Pattukkottai – RSP Complex,"Thanjavur, Tiruvarur and Mayiladuthurai"
+BM4498,Mannargudi – Big Bazaar Street,"Thanjavur, Tiruvarur and Mayiladuthurai"
+BM3605,Thiruthuraipoondi – New Bus Stand,"Thanjavur, Tiruvarur and Mayiladuthurai"
+BM7611,Mayiladuthurai – Kuthalam,"Thanjavur, Tiruvarur and Mayiladuthurai"
+BM2055,Nagapattinam – Sirkali,"Thanjavur, Tiruvarur and Mayiladuthurai"
+BM3168,Cuddalore – Vadalur Neyveli Main Road,"Cuddalore, Villupuram and Pudukkottai"
+BM6883,Cuddalore – Kattumannarkoil,"Cuddalore, Villupuram and Pudukkottai"
+BM6885,Cuddalore – OT,"Cuddalore, Villupuram and Pudukkottai"
+BM6887,Cuddalore – Thittakudi Om Sakthi Complex,"Cuddalore, Villupuram and Pudukkottai"
+BM2778,Chidambaram – Kothari Complex,"Cuddalore, Villupuram and Pudukkottai"
+BM5871,Virudhachalam – Bazaar Street,"Cuddalore, Villupuram and Pudukkottai"
+BM6220,Srimushnam,"Cuddalore, Villupuram and Pudukkottai"
+BM4497,Pennadam – Sriram Complex,"Cuddalore, Villupuram and Pudukkottai"
+BM3611,Villupuram – KK Road,"Cuddalore, Villupuram and Pudukkottai"
+BM2130,Pudukkottai – Thirumayam,"Cuddalore, Villupuram and Pudukkottai"
+BM2184,Pudukkottai – Mimisal,"Cuddalore, Villupuram and Pudukkottai"
+BM2861,Pudukkottai – Illupur,"Cuddalore, Villupuram and Pudukkottai"
+BM4613,Pudukkottai – Viralimalai,"Cuddalore, Villupuram and Pudukkottai"
+BM2316,Dindigul – Palani Road,Dindigul and Theni
+BM3189,Dindigul – Aarthy Theatre Road,Dindigul and Theni
+BM7242,Dindigul – Natham,Dindigul and Theni
+BM7532,Palani – Thirumalai Plaza,Dindigul and Theni
+BM2324,Kodaikanal – Anna Salai,Dindigul and Theni
+BM2610,Batlagundu – Gandhi Nagar Main Road,Dindigul and Theni
+BM2333,Theni – Meena Towers,Dindigul and Theni
+BM2314,Andipatti – Odai Street,Dindigul and Theni
+BM2542,Cumbum – LF Road,Dindigul and Theni
+BM2908,Periyakulam – JDN Building,Dindigul and Theni
+BM4189,Bodinayakkanur – PH Road,Dindigul and Theni
+BM2331,Sivaganga – VOC Street,"Sivaganga, Virudhunagar and Ramanathapuram"
+BM3472,Sivaganga – Kalayarkoil,"Sivaganga, Virudhunagar and Ramanathapuram"
+BM4234,Karaikudi – Chekkalai Road,"Sivaganga, Virudhunagar and Ramanathapuram"
+BM2327,Manamadurai – Main Road,"Sivaganga, Virudhunagar and Ramanathapuram"
+BM5891,Virudhunagar,"Sivaganga, Virudhunagar and Ramanathapuram"
+BM2313,Aruppukkottai – Main Bazaar,"Sivaganga, Virudhunagar and Ramanathapuram"
+BM3474,Srivilliputhur – Nethaji Road,"Sivaganga, Virudhunagar and Ramanathapuram"
+BM6469,Rajapalayam – TP Mills Road,"Sivaganga, Virudhunagar and Ramanathapuram"
+BM4632,Thiruchuli – Pallivasal Complex,"Sivaganga, Virudhunagar and Ramanathapuram"
+BM7496,Mudukulathur,"Sivaganga, Virudhunagar and Ramanathapuram"
+BM7835,Paramakudi – Kamuthi,"Sivaganga, Virudhunagar and Ramanathapuram"
+BM2417,Nagercoil – Post Office,Kanyakumari
+BM7929,Nagercoil – Parvathipuram,Kanyakumari
+BM3467,Kanyakumari – Mekkamandapam,Kanyakumari
+BM5887,Kanyakumari – Anjugramam,Kanyakumari
+BM7609,Kanyakumari – Kulasekaram,Kanyakumari
+BM2722,Vellore – Filter Bed Road,Other branches
+BM4974,Ambur – Bank of Baroda,Other branches
+BM3460,Kanchipuram – Kamarajar Street,Other branches
+BM3608,Ponneri – TH Road,Other branches
+BM2045,Ariyalur – Ramalinga Mudaliyar Street,Other branches
+BM3601,Jayankondam – Bus Stand Road,Other branches
+BM7740,Perambalur,Other branches
+BM2091,Chennai – Vivekananda Nagar,Other branches
+BM2114,Madurai – Narayanapuram,Other branches
+BM3470,Madurai – Narimedu,Other branches
+BM3957,Madurai – Arappalayam Cross Road,Other branches
+BM4589,Madurai – Rekha Tower,Other branches

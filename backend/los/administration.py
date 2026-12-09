@@ -1,0 +1,97 @@
+import secrets
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException
+from psycopg.errors import UniqueViolation
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+
+from .auth import SUPER_ADMIN_USERNAME, digest, password_hash, super_admin
+from .db import database
+from .register_stations import pairing_url
+
+router = APIRouter(prefix="/admin", tags=["Super administration"], dependencies=[Depends(super_admin)])
+
+
+class Enrollment(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid", hide_input_in_errors=True)
+
+    branch_code: Annotated[str, Field(min_length=1, max_length=32)]
+
+
+class BranchAccount(Enrollment):
+    username: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$")]
+    password: Annotated[SecretStr, Field(min_length=12, max_length=256)] | None = None
+
+
+class Machine(Enrollment):
+    station_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")]
+    serial_number: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ./_:-]{0,119}$")]
+    name: Annotated[str, Field(min_length=1, max_length=160)]
+    url: Annotated[str, Field(min_length=1, max_length=512)]
+
+
+def selected_branch(conn, code):
+    branch = conn.execute("""
+        SELECT code, name, timezone FROM branches WHERE code = %s FOR KEY SHARE
+    """, (code,)).fetchone()
+    if branch is None:
+        raise HTTPException(404, "Branch not found.")
+    return branch
+
+
+@router.get("/branch-accounts")
+def branch_accounts(conn=Depends(database)):
+    return conn.execute("""
+        SELECT sb.branch_code, s.username FROM staff s JOIN staff_branches sb ON sb.staff_id = s.id
+        WHERE s.role = 'branch_admin' ORDER BY s.username
+    """).fetchall()
+
+
+@router.post("/branch-accounts", status_code=201)
+def create_branch_account(payload: BranchAccount, conn=Depends(database)):
+    branch = selected_branch(conn, payload.branch_code)
+    username = payload.username.lower()
+    if username == SUPER_ADMIN_USERNAME:
+        raise HTTPException(409, "This username is reserved.")
+    password = payload.password.get_secret_value() if payload.password else "Los-" + secrets.token_urlsafe(21)
+    if not password.isprintable() or not password[0].isalnum():
+        raise HTTPException(422, "Start the password with a letter or number and use printable characters.")
+    if conn.execute("SELECT 1 FROM staff WHERE lower(username) = %s", (username,)).fetchone():
+        raise HTTPException(409, "This username is already in use.")
+    account = conn.execute("""
+        INSERT INTO staff (username, name, password_hash) VALUES (%s, %s, %s)
+        ON CONFLICT (username) DO NOTHING RETURNING id
+    """, (username, branch["name"] + " administrator", password_hash(password))).fetchone()
+    if account is None:
+        raise HTTPException(409, "This username is already in use.")
+    conn.execute("INSERT INTO staff_branches (staff_id, branch_code) VALUES (%s, %s)",
+                 (account["id"], branch["code"]))
+    conn.commit()
+    return {"branch_code": branch["code"], "branch_name": branch["name"], "username": username, "password": password}
+
+
+@router.post("/machines", status_code=201)
+def create_machine(payload: Machine, conn=Depends(database)):
+    branch = selected_branch(conn, payload.branch_code)
+    try:
+        url = pairing_url(payload.url)
+    except ValueError as error:
+        raise HTTPException(422, "Enter the HTTP or HTTPS LOS address reachable by the machine.") from error
+    if not payload.name.isprintable():
+        raise HTTPException(422, "Enter a printable machine name.")
+    token = "sta_" + secrets.token_urlsafe(32)
+    try:
+        conn.execute("""
+            INSERT INTO stations (id, branch_code, serial_number, name, credential_hash)
+            VALUES (%s, %s, %s, %s, %s)
+        """, (payload.station_id, branch["code"], payload.serial_number, payload.name, digest(token)))
+    except UniqueViolation as error:
+        message = "This serial number is already registered." if error.diag.constraint_name == "stations_serial_unique" \
+            else "This station ID is already registered."
+        raise HTTPException(409, message) from error
+    conn.commit()
+    return {
+        "url": url, "station_id": payload.station_id, "branch_code": branch["code"],
+        "timezone": branch["timezone"], "token": token, "serial_number": payload.serial_number,
+        "name": payload.name,
+    }

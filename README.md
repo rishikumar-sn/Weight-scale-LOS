@@ -44,7 +44,23 @@ Docker was unavailable on this host. The current stack uses a user-installed Pos
 ./app.sh stop
 ```
 
-The local services are transient. Run `./app.sh start` after a host reboot. For API and database logs use `journalctl --user -u embsys-los.service -u embsys-los-db.service`. Rebuild the React assets with `npm run build --prefix frontend` after frontend changes. Edit `.env` for the initial branch code, branch name, IANA time zone, station ID and display name. For a custom branch outside the imported directory, edit its name in the server configuration. Treat a branch code or station ID change as a separate enrollment so that stored loans and jobs retain their original identities.
+Run `./app.sh enable-boot` once as the account that owns the LOS checkout and database to start both services automatically before login. See [headless server setup](#headless-server-setup) for the MiniPC and Tailscale settings. For API and database logs use `journalctl --user -u embsys-los.service -u embsys-los-db.service`. Rebuild the React assets with `npm run build --prefix frontend` after frontend changes. Edit `.env` for the initial branch code, branch name, IANA time zone, station ID and display name. For a custom branch outside the imported directory, edit its name in the server configuration. Treat a branch code or station ID change as a separate enrollment so that stored loans and jobs retain their original identities.
+
+### Headless server setup
+
+1. Run `./app.sh enable-boot` from the deployed checkout. This installs persistent systemd user services and enables lingering for the service account. If Ubuntu requests authorization for lingering, run `sudo loginctl enable-linger "$(id -un)"` from that account and retry. Keep the checkout and `.local/pg-data` on a disk that mounts at boot. Keep the checkout at the installed path, or rerun `enable-boot` after moving it. Systemd restarts either service after an unexpected exit. LOS waits for PostgreSQL before applying migrations and starting the API.
+2. Plug Ethernet into the office network and verify that `nmcli device status` shows Ethernet connected. The LOS starts with its local database even when the internet is down. NetworkManager brings up the saved Ethernet profile when a link is available, and the authenticated `tailscaled` daemon handles reconnecting to the tailnet.
+3. Check `systemctl is-enabled tailscaled` and `tailscale serve status`. If needed, enable the daemon once with `sudo systemctl enable --now tailscaled` and authenticate with `sudo tailscale up`. For a new HTTPS endpoint, `sudo tailscale serve --bg http://127.0.0.1:8080` persists across restarts. An existing persistent Serve endpoint can be reused. Review the MiniPC's device key expiry in the [Tailscale admin console](https://login.tailscale.com/admin/machines). Disabling expiry for this trusted server avoids interactive reauthentication when the device key ages out.
+4. With administrator access, set Ubuntu to boot to the console and prevent standby. These settings apply at the next boot.
+
+   ```bash
+   sudo systemctl set-default multi-user.target
+   sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+   ```
+
+5. In the MiniPC firmware, set **Restore on AC Power Loss** or the equivalent setting to **Power On**. Reboot and, before signing into Ubuntu, open the HTTPS LOS URL from another tailnet device. Check `/api/v1/health` on that URL to verify both LOS and PostgreSQL are reachable. Then disconnect and reconnect the MiniPC Ethernet link and confirm remote access returns. If a Wi-Fi profile is also connected, test with Wi-Fi off so the Ethernet test covers an actual disconnect.
+
+For Tailscale-only access, first point any LAN stations at the Serve HTTPS URL and make sure they can reach it through the tailnet. Then set `LOS_BIND=127.0.0.1` in `.env` and run `./app.sh restart`. The existing LAN demo URLs require a LAN listener.
 
 ### Upgrade an existing installation
 

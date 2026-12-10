@@ -81,11 +81,14 @@ tr:hover td { background: #fbfcff; }
 :is(.register-card, .evidence-card) :is(th, td) { padding: 15px 18px; }
 :is(.register-card, .evidence-card) td { height: 70px; }
 .register-card table { min-width: 790px; }
-.jewel-register { min-width: 420px; }
+.evidence-card .table-wrap { container-type: inline-size; }
+.jewel-register { min-width: 540px; }
 .jewel-register tbody tr:nth-child(even) { background: #f6f9fd; }
 .jewel-register tbody th { background: transparent; border-top: 1px solid #e6edf7; color: var(--ink); }
+.jewel-register th:nth-child(2) { width: 228px; }
+.jewel-register .jewel-type { overflow-wrap: anywhere; }
 .jewel-register .jewel-weight { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.jewel-register .thumbnail-link img { object-fit: contain; }
+.jewel-register .thumbnail-link img { width: 192px; height: 156px; object-fit: contain; }
 .loan-id { font-variant-numeric: tabular-nums; font-weight: 730; }
 .customer { font-weight: 600; }
 .badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 999px; font-size: .75rem; font-weight: 670; white-space: nowrap; background: #edf1f7; color: #455b77; }
@@ -173,13 +176,28 @@ tr:hover td { background: #fbfcff; }
   .topbar { height: 49px; }
   .content { padding-top: 22px; }
 }
-@media (max-width: 720px) {
+@container (max-width: 600px) {
   .jewel-register, .jewel-register tbody { display: block; min-width: 0; }
   .jewel-register thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .jewel-register tbody tr { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 6px 12px; padding: 15px 19px; border-top: 1px solid #e6edf7; }
+  .jewel-register tbody tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "image item" "image type" "image weight" "image captured";
+    align-content: center;
+    gap: 6px 12px;
+    padding: 15px 19px;
+    border-top: 1px solid #e6edf7;
+  }
   .evidence-card .jewel-register tbody :is(th, td) { height: auto; padding: 0; border: 0; background: transparent; align-self: baseline; }
+  .jewel-register tbody th { grid-area: item; }
+  .jewel-register .jewel-image { grid-area: image; }
+  .jewel-register .jewel-type { grid-area: type; }
+  .jewel-register .jewel-weight { grid-area: weight; }
+  .jewel-register .jewel-captured { grid-area: captured; }
+  .jewel-register .thumbnail-link img { width: min(38vw, 144px); height: 120px; }
   .jewel-register time { color: var(--muted); font-size: .85rem; }
-  .jewel-register td:has(time) { grid-column: 1 / -1; }
+}
+@media (max-width: 720px) {
   .group-grid img { max-height: 420px; }
 }
 @media (max-width: 515px) {

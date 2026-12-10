@@ -454,12 +454,12 @@ function Evidence({ result, timezone }) {
       <thead><tr><th scope="col">Item</th><th scope="col">Image</th><th scope="col">Jewellery type</th><th scope="col">Weight</th><th scope="col">Captured</th></tr></thead>
       <tbody>{result.items.map(item => <tr key={item.item_number}>
         <th scope="row">J{item.item_number}</th>
-        <td><a className="thumbnail-link" href={item.photo_url} target="_blank" rel="noreferrer" aria-label={'Open item photo for J' + item.item_number}>
+        <td className="jewel-image"><a className="thumbnail-link" href={item.photo_url} target="_blank" rel="noreferrer" aria-label={'Open item photo for J' + item.item_number}>
           <img src={item.photo_url + '?preview=true'} alt={'Jewellery item J' + item.item_number} loading="lazy" />
         </a></td>
-        <td>{item.jewellery_type}</td>
+        <td className="jewel-type">{item.jewellery_type}</td>
         <td className="jewel-weight">{Number(item.weight_g).toFixed(3)} g</td>
-        <td><time dateTime={item.captured_at}>{date(item.captured_at, timezone)}</time></td>
+        <td className="jewel-captured"><time dateTime={item.captured_at}>{date(item.captured_at, timezone)}</time></td>
       </tr>)}</tbody>
     </table></div>
   </section>

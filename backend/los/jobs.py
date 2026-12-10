@@ -150,19 +150,21 @@ def event(conn, job_id, status, *, staff_id=None, station_id=None):
                  (job_id, status, staff_id, station_id))
 
 
-def tare_job_for_update(conn, loan_id, job_id):
+def loan_job_for_update(conn, loan_id, job_id):
     job = conn.execute(f"""
         SELECT {JOB_FIELDS} FROM station_jobs j JOIN loans l ON l.id = j.loan_id
-        WHERE j.id = %s AND j.loan_id = %s AND j.operation IN (%s, %s) FOR UPDATE OF j
-    """, (job_id, loan_id, PLEDGE, RELEASE)).fetchone()
+        WHERE j.id = %s AND j.loan_id = %s FOR UPDATE OF j
+    """, (job_id, loan_id)).fetchone()
     if job is None:
-        raise HTTPException(404, "Tare request not found for this loan.")
+        raise HTTPException(404, "Capture request not found for this loan.")
     return with_release_packet(conn, job)
 
 
-def cancel_tare_job(conn, loan_id, job_id, staff_id):
-    job = tare_job_for_update(conn, loan_id, job_id)
+def cancel_loan_job(conn, loan_id, job_id, staff_id):
+    job = loan_job_for_update(conn, loan_id, job_id)
     if job["status"] == "completed":
+        if job["operation"] == JEWELLERY:
+            raise HTTPException(409, "This jewellery request already has captured evidence.")
         raise HTTPException(409, "This tare request already has verified evidence.")
     reused = job["status"] == "cancelled"
     if not reused:

@@ -362,7 +362,7 @@ function JobPanel({ capture, timezone, station, start, cancel, confirmIdle, send
   const tare = operation !== 'capture_jewellery'
   const pendingReset = capture.job?.reset_pending
   const canStart = !status || status === 'cancelled'
-  const canCancel = tare && ['queued', 'acknowledged'].includes(status)
+  const canCancel = ['queued', 'acknowledged'].includes(status)
   const Icon = tare ? ClipboardList : Gem
   const captureLabel = tare ? `Capture ${operation === 'release' ? 'Release' : 'Pledge'} Tare` : 'Capture Jewellery'
   const statusText = {
@@ -378,8 +378,8 @@ function JobPanel({ capture, timezone, station, start, cancel, confirmIdle, send
       <div className="capture-info">
         <strong>{statusText[status] || (readOnly ? 'Capture pending' : 'Ready to request capture')}</strong>
         {!readOnly && operation === 'release' && status === 'acknowledged' && <p>For a rejected capture, correct the evidence at the station and retry this job.</p>}
-        {!readOnly && pendingReset && <p>If the station is still in tare mode, exit the cancelled capture at the machine. Confirm idle once the normal screen is visible.</p>}
-        <p>{capture.job?.station_id || station?.id || (chooseStation ? 'Choose the station for this capture.' : 'Station unavailable.')}
+        {!readOnly && pendingReset && <p>Exit the cancelled capture at the machine. Confirm idle once the normal screen is visible.</p>}
+        <p>{(canStart && !pendingReset ? station?.id : capture.job?.station_id || station?.id) || (chooseStation ? 'Choose the station for this capture.' : 'Station unavailable.')}
           {station && <> · {station.online ? 'Online' : 'Offline'}{canStart && station.loan_id && !pendingReset ? ' · Busy' : ''}</>}</p>
       </div>
       {!readOnly && canStart && <button className="button primary" onClick={start} disabled={sending || !station || pendingReset}>
@@ -451,10 +451,13 @@ function Evidence({ result, timezone }) {
       </figure>)}
     </div></div>
     <div className="table-wrap"><table className="jewel-register" aria-label="Individual jewel register">
-      <thead><tr><th scope="col">Item</th><th scope="col">Jewellery type</th><th scope="col">Weight</th><th scope="col">Captured</th></tr></thead>
+      <thead><tr><th scope="col">Item</th><th scope="col">Image</th><th scope="col">Jewellery type</th><th scope="col">Weight</th><th scope="col">Captured</th></tr></thead>
       <tbody>{result.items.map(item => <tr key={item.item_number}>
         <th scope="row">J{item.item_number}</th>
-        <td><a href={item.photo_url} target="_blank" rel="noreferrer" aria-label={'Open item photo for J' + item.item_number + ', ' + item.jewellery_type}>{item.jewellery_type}</a></td>
+        <td><a className="thumbnail-link" href={item.photo_url} target="_blank" rel="noreferrer" aria-label={'Open item photo for J' + item.item_number}>
+          <img src={item.photo_url + '?preview=true'} alt={'Jewellery item J' + item.item_number} loading="lazy" />
+        </a></td>
+        <td>{item.jewellery_type}</td>
         <td className="jewel-weight">{Number(item.weight_g).toFixed(3)} g</td>
         <td><time dateTime={item.captured_at}>{date(item.captured_at, timezone)}</time></td>
       </tr>)}</tbody>
@@ -464,7 +467,7 @@ function Evidence({ result, timezone }) {
 
 function Detail({ id, stations, onError, closureView, readOnly }) {
   const [loan, setLoan] = useState(null)
-  const [selectedStationId, setSelectedStationId] = useState('')
+  const [selectedStationId, setSelectedStationId] = useState(null)
   const [error, setError] = useState('')
   const [actionError, setActionError] = useState('')
   const [sending, setSending] = useState(false)
@@ -507,21 +510,23 @@ function Detail({ id, stations, onError, closureView, readOnly }) {
       submit('close', { confirmed: true })
     }
   }
-  function cancelTare(job) {
+  function cancelCapture(job) {
     const action = job.status === 'queued' ? 'Cancel' : 'Revoke'
     if (window.confirm(`${action} ${captureLabels[job.operation].toLowerCase()} for loan ${id} (${loan.customer_name})?`)) {
       submit(`jobs/${job.job_id}/cancel`)
     }
   }
   function confirmStationIdle(job) {
-    if (window.confirm(`Has station ${job.station_id} exited the cancelled tare for loan ${id} and returned to its normal idle screen?`)) {
+    if (window.confirm(`Has station ${job.station_id} exited the cancelled ${captureLabels[job.operation].toLowerCase()} for loan ${id} and returned to its normal idle screen?`)) {
       submit(`jobs/${job.job_id}/confirm-station-idle`, { confirmed: true })
     }
   }
   const reportUrl = '/api/v1/loans/' + id + '/report.pdf'
   const branchStations = stations.filter(row => row.branch_code === loan?.branch_code)
+  const canRequestJewellery = loan?.status === 'draft' &&
+    (!loan.job || (loan.job.status === 'cancelled' && !loan.job.reset_pending))
   const selectedStation = branchStations.length === 1 ? branchStations[0] :
-    branchStations.find(row => row.id === selectedStationId)
+    branchStations.find(row => row.id === (selectedStationId ?? loan?.job?.station_id))
   const stationFor = job => stations.find(row => row.id === job?.station_id)
   const pledgeStation = loan?.pledge?.job
   const canRetryPledge = pledgeStation?.status === 'cancelled' && !pledgeStation.reset_pending
@@ -546,10 +551,10 @@ function Detail({ id, stations, onError, closureView, readOnly }) {
         </div>
       </section>
       {loan.tare_timing?.pledge_captured_at && <LoanTiming timing={loan.tare_timing} timezone={loan.timezone} />}
-      {!readOnly && loan.status === 'draft' && !loan.job && branchStations.length > 1 && <section className="card fields">
+      {!readOnly && canRequestJewellery && branchStations.length > 1 && <section className="card fields">
         <label>
           <span>Jewellery capture station</span>
-          <select value={selectedStationId} onChange={event => setSelectedStationId(event.target.value)} disabled={sending}>
+          <select value={selectedStation?.id || ''} onChange={event => setSelectedStationId(event.target.value)} disabled={sending}>
             <option value="">Choose a station</option>
             {branchStations.map(row => <option key={row.id} value={row.id}>
               {row.id} · {row.name} · {row.online ? 'Online' : 'Offline'}{row.job_id ? ' · Busy' : ''}
@@ -558,17 +563,18 @@ function Detail({ id, stations, onError, closureView, readOnly }) {
         </label>
       </section>}
       {(loan.job || (!readOnly && loan.status === 'draft')) && <JobPanel readOnly={readOnly} capture={loan} timezone={loan.timezone}
-        station={loan.job ? stationFor(loan.job) : selectedStation}
+        station={canRequestJewellery ? selectedStation : stationFor(loan.job)}
         chooseStation={!readOnly && branchStations.length > 1}
-        start={() => submit('capture-jewellery', { station_id: selectedStation.id })} sending={sending} />}
+        start={() => submit('capture-jewellery', { station_id: selectedStation.id })}
+        cancel={cancelCapture} confirmIdle={confirmStationIdle} sending={sending} />}
       {(loan.pledge || (!readOnly && loan.status === 'draft' && loan.job?.status === 'completed' && loan.result)) &&
         <JobPanel readOnly={readOnly} capture={loan.pledge || { history: [] }} timezone={loan.timezone}
           station={stationFor(!pledgeStation || canRetryPledge ? loan.job : pledgeStation)}
-          start={() => submit('capture-pledge-tare')} cancel={cancelTare} confirmIdle={confirmStationIdle} sending={sending} operation="pledge" />}
+          start={() => submit('capture-pledge-tare')} cancel={cancelCapture} confirmIdle={confirmStationIdle} sending={sending} operation="pledge" />}
       {(loan.release || (!readOnly && loan.status === 'active' && loan.pledge?.result)) &&
         <JobPanel readOnly={readOnly} capture={loan.release || { history: [] }} timezone={loan.timezone}
           station={stationFor(loan.release?.job || loan.pledge?.job)}
-          start={() => submit('capture-release-tare')} cancel={cancelTare} confirmIdle={confirmStationIdle} sending={sending} operation="release" />}
+          start={() => submit('capture-release-tare')} cancel={cancelCapture} confirmIdle={confirmStationIdle} sending={sending} operation="release" />}
       {((!readOnly && loan.status === 'active') || loan.closure) && <section className="card">
         <div className="card-toolbar">
           <h2><Check size={19} /> Loan closure</h2>

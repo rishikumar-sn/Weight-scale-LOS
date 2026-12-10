@@ -58,7 +58,7 @@ function StationTable({ rows, date, elapsedTime, Badge }) {
           const state = station.checks?.[check] || 'unknown'
           return <td key={check}><Badge state={state}>{state === 'fault' && check === 'scale' ? 'Disconnected' : states[state]}</Badge></td>
         })}
-        <td>{date(station.sampled_at, station.timezone, true)}</td>
+        <td>{station.sampled_at ? date(station.sampled_at, station.timezone, true) : 'No diagnostics received'}</td>
         <td>{station.uptime_seconds == null ? '—' : elapsedTime(station.uptime_seconds)}</td>
         <td>{captures ? <>{captures.jewellery} jewellery · {captures.tare} tare<small className="station-id">{captures.day}</small></> : '—'}</td>
         <td><Job station={station} /></td>

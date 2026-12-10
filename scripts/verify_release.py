@@ -19,7 +19,7 @@ import psycopg
 from psycopg import sql
 from pypdf import PdfReader
 
-from station_sim import jewellery_image, poll, read_env, station_client
+from station_sim import jewellery_image, payload, poll, read_env, station_client
 from verify_milestone import check, digest, exercise, login, other_branch, result_for
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,9 +102,10 @@ def upload(machine, path, manifest, files):
     return machine.post(path + "/result", data={"manifest": json.dumps(manifest)}, files=files)
 
 
-def cancel_tare(staff, machine, loan_id, other_loan, operation, *, acknowledged, staff_reset=False):
+def cancel_capture(staff, machine, loan_id, other_loan, operation, *, acknowledged, staff_reset=False):
     base = f"loans/{loan_id}"
-    start = base + f"/capture-{operation}-tare"
+    capture_route = "capture-jewellery" if operation == "capture_jewellery" else f"capture-{operation}-tare"
+    start = base + "/" + capture_route
     job = check(staff.post(start), 200).json()["job"]
     job_id = job["job_id"]
     path = f"jobs/{job_id}"
@@ -124,15 +125,18 @@ def cancel_tare(staff, machine, loan_id, other_loan, operation, *, acknowledged,
     assert check(machine.post("check-in"), 200).json()["cancellation"] == (cancelled if acknowledged else None)
     assert check(machine.post("check-in"), 200).json()["job"] is None
     captured_job = dict(job, acknowledged_at=job["acknowledged_at"] or job["created_at"])
-    manifest, files = capture_payload(captured_job, "000123", operation)
+    manifest, files = (payload(captured_job) if operation == "capture_jewellery"
+                       else capture_payload(captured_job, "000123", operation))
     check(upload(machine, path, manifest, files), 410)
-    assert detail(staff, loan_id)["status"] == ("draft" if operation == "pledge" else "active")
-    assert detail(staff, loan_id)[operation]["result"] is None
+    current = detail(staff, loan_id)
+    assert current["status"] == ("active" if operation == "release" else "draft")
+    capture = current if operation == "capture_jewellery" else current[operation]
+    assert capture["result"] is None
     if acknowledged:
         station, = check(staff.get("stations"), 200).json()
         assert station["job_id"] == job_id and station["reset_pending"]
         assert "resetting" in check(staff.post(start), 409).json()["detail"]
-        check(staff.post(f"loans/{other_loan}/capture-{operation}-tare"), 409)
+        check(staff.post(f"loans/{other_loan}/{capture_route}"), 409)
         if staff_reset:
             check(staff.post(confirm_idle, json={"confirmed": False}), 422)
             check(staff.post(f"loans/{other_loan}/{path}/confirm-station-idle", json={"confirmed": True}), 404)
@@ -143,7 +147,9 @@ def cancel_tare(staff, machine, loan_id, other_loan, operation, *, acknowledged,
         assert reset["station_reset_at"] and not reset["reset_pending"]
         assert check(machine.post(path + "/acknowledge-cancellation"), 200).json()["job"] == reset
     assert check(machine.post("check-in"), 200).json()["cancellation"] is None
-    last_event = detail(staff, loan_id)[operation]["history"][-1]
+    current = detail(staff, loan_id)
+    capture = current if operation == "capture_jewellery" else current[operation]
+    last_event = capture["history"][-1]
     if staff_reset:
         assert last_event["status"] == "station_reset_confirmed"
         assert last_event["operator_name"] == check(staff.get("auth/me"), 200).json()["name"]
@@ -324,11 +330,21 @@ def main():
             check(staff.post(f"loans/{first}/capture-pledge-tare"), 409)
             exercise(staff, url, settings, first)
             second = draft(staff, settings, "Release Test Two")
-            check(staff.post(f"loans/{second}/capture-jewellery"), 200)
+            blocker = draft(staff, settings, "Release Test Busy Station")
+            cancel_capture(staff, machine, second, blocker, "capture_jewellery", acknowledged=False)
+            cancel_capture(staff, machine, second, blocker, "capture_jewellery", acknowledged=True)
             assert poll(machine)["status"] == "completed"
-            result_for(staff, second)
-            cancel_tare(staff, machine, first, second, "pledge", acknowledged=False)
-            cancel_tare(staff, machine, first, second, "pledge", acknowledged=True)
+            jewellery = detail(staff, second)
+            assert [event["status"] for event in jewellery["history"]] == [
+                "queued", "cancelled", "queued", "acknowledged", "cancelled", "station_reset",
+                "queued", "acknowledged", "completed",
+            ]
+            completed_job = jewellery["job"]["job_id"]
+            check(staff.post(f"loans/{second}/jobs/{completed_job}/cancel"), 409)
+            assert detail(staff, second) == jewellery
+            print("Verified queued jewellery cancellation, in-progress revocation and recapture.", flush=True)
+            cancel_capture(staff, machine, first, second, "pledge", acknowledged=False)
+            cancel_capture(staff, machine, first, second, "pledge", acknowledged=True)
             pledge(staff, machine, first, "000123")
             pledge(staff, machine, second, "000124")
             original = evidence(staff, detail(staff, first)["result"]["station_pdf_url"])
@@ -338,13 +354,12 @@ def main():
                 matches = check(staff.get("loans", params={"q": query, "status": "active"}), 200).json()["loans"]
                 assert [(row["loan_id"], row["pledge_packet_number"]) for row in matches] == [(first, "000123")]
             assert check(staff.get("loans", params={"q": "123", "status": "active"}), 200).json()["loans"] == []
-            blocker = draft(staff, settings, "Release Test Busy Station")
             check(staff.post(f"loans/{blocker}/capture-jewellery"), 200)
             assert str(blocker) in check(staff.post(f"loans/{first}/capture-release-tare"), 409).json()["detail"]
             assert detail(staff, first)["release"] is None
             assert poll(machine)["status"] == "completed"
             print("Busy station rejected release without creating a job.", flush=True)
-            cancel_tare(staff, machine, first, second, "release", acknowledged=True, staff_reset=True)
+            cancel_capture(staff, machine, first, second, "release", acknowledged=True, staff_reset=True)
             print("Verified queued cancellation, pledge revocation with station reset, and release revocation with staff-confirmed idle.", flush=True)
             with psycopg.connect(settings["LOS_DATABASE_URL"]) as db:
                 db.execute("INSERT INTO stations (id, branch_code, name, credential_hash) VALUES (%s, %s, %s, %s)", (

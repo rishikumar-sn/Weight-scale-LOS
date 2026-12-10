@@ -47,7 +47,7 @@ curl --fail-with-body -X POST "$LOS_BASE/station/check-in" \
 }
 ```
 
-Recommended polling interval is three seconds, including during capture. Two null fields mean idle. A queued or acknowledged job returned during check-in is the one active assignment for that authenticated station. Keep `job_id` as the durable key and use the eight-digit string `loan_id` as the station's local session ID. Use `los_loan_id` for display if supported. New LOS loans use an ID such as `BM4281-26-000001`, and older loans have the same value in both fields. The station's `POST /api/sessions` can open or resume a session with `{"session_id":"10000000","declared_piece_count":1}`. Dispatch on `job.operation`. `capture_jewellery` opens jewellery capture, `pledge` opens pledge tare for the completed jewellery session, and `release` opens release tare for the original pledged session. Wait for acknowledgement with status `acknowledged` before allowing capture workflows.
+Recommended polling interval is three seconds, including during capture. Two null fields mean idle. A queued or acknowledged job returned during check-in is the one active assignment for that authenticated station. Keep `job_id` as the durable assignment key and use the numeric string `loan_id` as the station's local session ID. Store `los_loan_id` with the assignment and display it anywhere the Machine app labels a LOS loan, including operator screens and report headers. Fall back to `loan_id` when talking to an older LOS that omits `los_loan_id`. New LOS loans use an ID such as `BM4281-26-000001`, and older loans have the same value in both fields. The station's `POST /api/sessions` can open or resume a session with `{"session_id":"10000000","declared_piece_count":1}`. Dispatch on `job.operation`. `capture_jewellery` opens jewellery capture, `pledge` opens pledge tare for the completed jewellery session, and `release` opens release tare for the original pledged session. Wait for acknowledgement with status `acknowledged` before allowing capture workflows.
 
 Example acknowledgement:
 
@@ -59,11 +59,11 @@ curl --fail-with-body -X POST "$LOS_BASE/station/jobs/$JOB_ID/acknowledge" \
 
 This returns HTTP 200 with `{"job": {...}}`. The enclosed job has the fields shown in check-in, status `acknowledged`, and a populated `acknowledged_at`. An acknowledgement replay returns the current status and original timestamp, including `completed` if the result was already committed.
 
-## Cancel or revoke tare
+## Cancel or revoke capture
 
-Staff can cancel a queued pledge or release request or revoke one the station has acknowledged. The same request ID becomes terminal with status `cancelled`. Any late acknowledgement returns HTTP 200 with the cancelled job. Late result uploads for that job return HTTP 410. If completion wins the race with cancellation, the staff cancellation returns HTTP 409 and the completed evidence remains valid.
+Staff can cancel a queued jewellery, pledge or release request or revoke one the station has acknowledged. The same request ID becomes terminal with status `cancelled`. Any late acknowledgement returns HTTP 200 with the cancelled job. Late result uploads for that job return HTTP 410. If completion wins the race with cancellation, the staff cancellation returns HTTP 409 and the completed evidence remains valid.
 
-For a queued cancellation, no station reset is required. For an acknowledged cancellation, check-in returns `job: null` and the cancelled job under `cancellation`, with `cancelled_at`, `reset_pending: true` and `station_reset_at: null`. The station must stop the matching tare workflow and return to its normal idle mode before acknowledging the reset:
+For a queued cancellation, no station reset is required. For an acknowledged cancellation, check-in returns `job: null` and the cancelled job under `cancellation`, with `cancelled_at`, `reset_pending: true` and `station_reset_at: null`. Match the assignment by `job_id` and handle `capture_jewellery` alongside `pledge` and `release`. Stop that job's capture and confirmation UI, ignore late callbacks, and suppress its pending uploads across restarts. Clear or invalidate provisional results for that exact job so a new request for the same local session starts cleanly. Return to idle before acknowledging the reset.
 
 ```bash
 curl --fail-with-body -X POST "$LOS_BASE/station/jobs/$JOB_ID/acknowledge-cancellation" \
@@ -71,7 +71,7 @@ curl --fail-with-body -X POST "$LOS_BASE/station/jobs/$JOB_ID/acknowledge-cancel
   -H "Authorization: Bearer $LOS_STATION_TOKEN"
 ```
 
-The response contains `{"job": {...}}` with `status: "cancelled"`, `reset_pending: false` and a recorded `station_reset_at`. This endpoint is idempotent. A job that was never acknowledged returns its cancelled state without a reset timestamp. Check-in repeats pending cancellations across disconnects and restarts. LOS keeps the station reserved until it records the reset. If the station cannot acknowledge, staff can physically check that the station has exited the cancelled tare and use **Confirm station idle**. LOS records who confirmed it. A subsequent tare request gets a fresh job ID. The loan retains its pre-tare state and any earlier committed evidence.
+The response contains `{"job": {...}}` with `status: "cancelled"`, `reset_pending: false` and a recorded `station_reset_at`. This endpoint is idempotent. A job that was never acknowledged returns its cancelled state without a reset timestamp. Check-in repeats pending cancellations across disconnects and restarts. LOS keeps the station reserved until it records the reset. If the station cannot acknowledge, staff can physically check that the station has exited the cancelled capture and use **Confirm station idle**. LOS records who confirmed it. A subsequent request gets a fresh job ID. The loan retains its prior state and any earlier committed evidence.
 
 ## Upload completed jewellery evidence
 
@@ -111,6 +111,8 @@ curl --fail-with-body "$LOS_BASE/station/jobs/$JOB_ID/result" \
 ```
 
 Send exactly the declared count of items, numbered once each from 1 through that count. Each has a jewellery type, finite nonnegative measured grams and a timezone-aware capture timestamp. Include 1–20 group photos, each with a timezone-aware capture timestamp. Set `combined_weight_g` to null or omit it if the station did not measure it. Include the station PDF. Set `synthetic` to true for simulator evidence. The browser labels synthetic captures in the detail and register.
+
+The LOS jewellery table uses the crops embedded beside the matching `J1`, `J2`, etc. rows of the station PDF's `S/N` and `Image` columns. It falls back to each item's uploaded `photo` if the station report layout does not provide an extractable crop. For a station with a different PDF layout, send the individual jewel crop in each item's `photo` part and use `group_photos` for the full group image.
 
 JPEG/PNG photos may contain up to 24 million pixels and 12 MiB per file. The PDF limit is 32 MiB. The manifest limit is 1 MiB and the complete multipart request limit is 256 MiB. Set `Content-Length`; use a multipart SDK that computes it from file sizes. Compress photos as needed to keep a 999-piece submission within the total limit.
 
@@ -237,7 +239,7 @@ HTTP 200 returns `{"job": { ... }, "duplicate": false}`, with the release job's 
 | 401 | Missing or invalid station registration credentials. Check enrollment. |
 | 404 | The job does not exist for this authenticated station. Check the job ID and station registration. |
 | 409 | Acknowledge first, check the loan's eligibility for pledge or release, or reconcile a completed job whose otherwise valid submitted data differs. |
-| 410 | Tare result upload for a cancelled job. End that job locally and reconcile check-in for any pending station reset. |
+| 410 | Result upload for a cancelled job. End that job locally and reconcile check-in for any pending station reset. |
 | 411 / 413 / 415 | Supply Content-Length, fit the upload limits, and use multipart/form-data. |
 | 422 | Fix the manifest, verification result, count, timestamps or evidence files. The job remains acknowledged. |
 | 5xx / timeout | Keep the manifest and files. Retry with backoff. |
@@ -270,8 +272,8 @@ The web UI uses a private same-origin session cookie. Android can post `{"userna
 | POST | `/loans/{loan_id}/capture-jewellery` | Empty body. Returns `{job,reused}`. HTTP 409 when the station is busy with another job. |
 | POST | `/loans/{loan_id}/capture-pledge-tare` | Empty body. Requires a draft with completed jewellery. Returns `{job,reused}`, including for a retry after completion. HTTP 409 if the loan is ineligible or the station is busy. |
 | POST | `/loans/{loan_id}/capture-release-tare` | Empty body. Requires an Active loan with verified pledge evidence and its original station enabled. Returns `{job,reused}`. A repeat returns the existing job and `reused: true`, including after closure. |
-| POST | `/loans/{loan_id}/jobs/{job_id}/cancel` | Empty body. Cancels a queued or acknowledged pledge/release request. Returns `{job,reused}`. Completed requests return 409. Each repeat targets the same ID, even if a replacement exists. |
-| POST | `/loans/{loan_id}/jobs/{job_id}/confirm-station-idle` | JSON body `{"confirmed":true}` after physically verifying the station has exited the cancelled tare and is idle. Records the staff confirmation, releases the station, and returns `{job}`. |
+| POST | `/loans/{loan_id}/jobs/{job_id}/cancel` | Empty body. Cancels a queued or acknowledged jewellery, pledge or release request. Returns `{job,reused}`. Completed requests return 409. Each repeat targets the same ID, even if a replacement exists. |
+| POST | `/loans/{loan_id}/jobs/{job_id}/confirm-station-idle` | JSON body `{"confirmed":true}` after physically verifying the station has exited the cancelled capture and is idle. Records the staff confirmation, releases the station, and returns `{job}`. |
 | POST | `/loans/{loan_id}/close` | JSON body `{"confirmed":true}` after explicit staff confirmation. Requires an Active loan with a completed, verified release result. Returns HTTP 200 as shown below. |
 | GET | `/loans/{loan_id}/report.pdf` | Branch-authorized report with a fresh LOS summary followed by the jewellery-capture station PDF when available. Responses use `Cache-Control: private, no-store`. Add `?download=true` for an attachment. Download the original station PDF separately from `station_pdf_url`. |
 | GET | `/media/{media_id}` | Private bytes for the authorized branch. The station PDF is served as a download. |

@@ -8,9 +8,9 @@ from pydantic import BaseModel, Field, StrictBool
 from .auth import branch_admin, staff
 from .db import database
 from .jobs import (
-    JEWELLERY, PLEDGE, RELEASE, RESET_PENDING, STATION_OCCUPIED, cancel_tare_job,
-    event, job_for_loan, loan_job_details, lock_station, original_pledge,
-    record_station_reset, station_assignment, tare_job_for_update,
+    JEWELLERY, PLEDGE, RELEASE, RESET_PENDING, STATION_OCCUPIED, cancel_loan_job,
+    event, job_for_loan, loan_job_details, loan_job_for_update, lock_station, original_pledge,
+    record_station_reset, station_assignment,
 )
 from .loan_report import render_loan_report
 from .media import save_media
@@ -234,9 +234,9 @@ def start_release(loan_id: LoanID, actor=Depends(branch_admin), conn=Depends(dat
 
 
 @router.post("/loans/{loan_id}/jobs/{job_id}/cancel")
-def cancel_tare(loan_id: LoanID, job_id: UUID, actor=Depends(branch_admin), conn=Depends(database)):
+def cancel_capture(loan_id: LoanID, job_id: UUID, actor=Depends(branch_admin), conn=Depends(database)):
     loan = visible_loan(conn, actor["id"], loan_id)
-    return cancel_tare_job(conn, loan["record_id"], job_id, actor["id"])
+    return cancel_loan_job(conn, loan["record_id"], job_id, actor["id"])
 
 
 class Confirmation(BaseModel):
@@ -249,7 +249,7 @@ def confirm_station_idle(loan_id: LoanID, job_id: UUID, payload: Confirmation,
     loan = visible_loan(conn, actor["id"], loan_id)
     if not payload.confirmed:
         raise HTTPException(422, "Confirm that the station has returned to idle.")
-    job = tare_job_for_update(conn, loan["record_id"], job_id)
+    job = loan_job_for_update(conn, loan["record_id"], job_id)
     return record_station_reset(conn, job, staff_id=actor["id"])
 
 
@@ -286,6 +286,10 @@ def start_job(conn, actor, loan_id, operation, selected_station=None):
         if selected_station and existing["station_id"] != selected_station:
             raise HTTPException(409, "This loan is already assigned to another station.")
         return {"job": existing, "reused": True}
+    if operation == JEWELLERY and conn.execute(f"""
+        SELECT 1 FROM station_jobs j WHERE j.loan_id = %s AND j.operation = %s AND {RESET_PENDING}
+    """, (record_id, operation)).fetchone():
+        raise HTTPException(409, "The station is resetting after the cancelled jewellery capture.")
     if operation == RELEASE:
         if loan["status"] != "active":
             raise HTTPException(409, "Release tare requires an active loan.")

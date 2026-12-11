@@ -68,6 +68,7 @@ class PledgeSubmission(BaseModel):
     barcode: PACKET_VALUE
     printed_packet_number: PACKET_VALUE
     photo: FILE_KEY
+    station_pdf: FILE_KEY | None = None
 
 
 def original_pledge(conn, loan_id):
@@ -260,7 +261,7 @@ def pledge_manifest(raw):
     submission = parse_manifest(PledgeSubmission, raw)
     if not submission.confirmed or submission.verification_result != "MATCH":
         raise HTTPException(422, "Confirm a pledge tare with a verified barcode and printed packet match.")
-    return submission.model_dump(mode="json"), {submission.photo: "pledge_photo"}
+    return tare_files(submission, "pledge_photo")
 
 
 def release_manifest(raw):
@@ -271,7 +272,20 @@ def release_manifest(raw):
                      submission.verification_message or "")
     if any("\x00" in value for value in packet_fields):
         raise HTTPException(422, "Release packet fields cannot contain null characters.")
-    return submission.model_dump(mode="json"), {submission.photo: "release_photo"}
+    return tare_files(submission, "release_photo")
+
+
+def tare_files(submission, photo_kind):
+    manifest = submission.model_dump(mode="json")
+    files = {submission.photo: photo_kind}
+    if submission.station_pdf is None:
+        # Keep the original digest for replays of photo-only tare submissions.
+        manifest.pop("station_pdf")
+    else:
+        if submission.station_pdf == submission.photo:
+            raise HTTPException(422, "Supply exactly one distinct file for every manifest reference.")
+        files[submission.station_pdf] = "station_pdf"
+    return manifest, files
 
 
 def activate_pledged_loan(conn, loan_id):
@@ -302,14 +316,14 @@ def record_submission(conn, machine, job_id, form):
 
     raw = fields.pop("manifest", "")
     if operation == JEWELLERY:
-        manifest, photos = jewellery_manifest(job, raw)
+        manifest, files = jewellery_manifest(job, raw)
     elif operation == PLEDGE:
-        manifest, photos = pledge_manifest(raw)
+        manifest, files = pledge_manifest(raw)
     else:
-        manifest, photos = release_manifest(raw)
-    if fields.keys() != photos.keys():
+        manifest, files = release_manifest(raw)
+    if fields.keys() != files.keys():
         raise HTTPException(422, "Supply exactly one distinct file for every manifest reference.")
-    hashes = {key: media_hash(fields[key], kind) for key, kind in photos.items()}
+    hashes = {key: media_hash(fields[key], kind) for key, kind in files.items()}
     fingerprint = hashlib.sha256(json.dumps([manifest, hashes], sort_keys=True).encode()).hexdigest()
     if job["status"] == "completed":
         previous = conn.execute(
@@ -329,14 +343,15 @@ def record_submission(conn, machine, job_id, form):
 
     urls = {
         key: save_media(conn, int(job["loan_id"]), job_id, kind, fields[key])
-        for key, kind in photos.items()
+        for key, kind in files.items()
     }
     if operation == JEWELLERY:
         for record in manifest["items"] + manifest["group_photos"]:
             record["photo_url"] = urls[record.pop("photo")]
-        manifest["station_pdf_url"] = urls[manifest.pop("station_pdf")]
     else:
         manifest["photo_url"] = urls[manifest.pop("photo")]
+    if "station_pdf" in manifest:
+        manifest["station_pdf_url"] = urls[manifest.pop("station_pdf")]
     conn.execute(f"INSERT INTO {table} VALUES (%s, %s, %s)", (job_id, fingerprint, Jsonb(manifest)))
     if operation == PLEDGE:
         activate_pledged_loan(conn, int(job["loan_id"]))

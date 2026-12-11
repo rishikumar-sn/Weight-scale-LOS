@@ -80,6 +80,18 @@ def capture_status(entry, default):
     return default
 
 
+def latest_station_pdf(conn, record_id, loan):
+    for entry in (loan["release"], loan["pledge"], loan):
+        result = entry["result"] if entry else None
+        if result and (url := result.get("station_pdf_url")):
+            content = media_content(conn, record_id, "station_pdf", job_id=entry["job"]["job_id"], url=url)
+            if content is not None:
+                return content
+    if loan["result"]:
+        raise HTTPException(422, "The station PDF for this loan is missing.")
+    return None
+
+
 def render_loan_report(conn, record_id, loan):
     loan_id = loan["loan_id"]
     timezone = ZoneInfo(loan["timezone"])
@@ -96,12 +108,8 @@ def render_loan_report(conn, record_id, loan):
         </section>
     """]
     jewellery = loan["result"]
-    station_pdf = None
     if jewellery:
         job_id = loan["job"]["job_id"]
-        station_pdf = media_content(conn, record_id, "station_pdf", job_id=job_id, url=jewellery["station_pdf_url"])
-        if station_pdf is None:
-            raise HTTPException(422, "The station PDF for this loan is missing.")
         groups = sorted(jewellery["group_photos"], key=lambda group: datetime.fromisoformat(group["captured_at"]), reverse=True)
         latest = groups[0]
         group_image = photo_markup(
@@ -162,6 +170,7 @@ def render_loan_report(conn, record_id, loan):
                 <p>{escape(closure["closed_by_name"])} · {report_date(closure["closed_at"], timezone)}</p>
             </section>
         """)
+    station_pdf = latest_station_pdf(conn, record_id, loan)
     if station_pdf:
         content.append("<p>Weight Scale Automation report follows.</p>")
     html = f'''<!doctype html><html lang="en"><meta charset="utf-8">

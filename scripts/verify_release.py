@@ -18,6 +18,7 @@ import httpx
 import psycopg
 from psycopg import sql
 from pypdf import PdfReader
+from reportlab.pdfgen import canvas
 
 from station_sim import jewellery_image, payload, poll, read_env, station_client
 from verify_milestone import check, digest, exercise, login, other_branch, result_for
@@ -102,6 +103,17 @@ def upload(machine, path, manifest, files):
     return machine.post(path + "/result", data={"manifest": json.dumps(manifest)}, files=files)
 
 
+def add_station_pdf(manifest, files, operation):
+    output = BytesIO()
+    pdf = canvas.Canvas(output, invariant=True)
+    pdf.drawString(45, 800, f"Station report updated after {operation} tare")
+    pdf.save()
+    content = output.getvalue()
+    manifest["station_pdf"] = "station_report"
+    files["station_report"] = (f"{operation}.pdf", content, "application/pdf")
+    return content
+
+
 def cancel_capture(staff, machine, loan_id, other_loan, operation, *, acknowledged, staff_reset=False):
     base = f"loans/{loan_id}"
     capture_route = "capture-jewellery" if operation == "capture_jewellery" else f"capture-{operation}-tare"
@@ -132,6 +144,9 @@ def cancel_capture(staff, machine, loan_id, other_loan, operation, *, acknowledg
     assert current["status"] == ("active" if operation == "release" else "draft")
     capture = current if operation == "capture_jewellery" else current[operation]
     assert capture["result"] is None
+    if operation == "capture_jewellery":
+        row, = check(staff.get("loans", params={"q": loan_id}), 200).json()["loans"]
+        assert (row["loan_id"], row["status"], row["job_status"]) == (loan_id, "draft", "cancelled")
     if acknowledged:
         station, = check(staff.get("stations"), 200).json()
         assert station["job_id"] == job_id and station["reset_pending"]
@@ -165,7 +180,7 @@ def cancel_capture(staff, machine, loan_id, other_loan, operation, *, acknowledg
     assert check(machine.post("check-in"), 200).json()["job"] == replacement
 
 
-def verify_report(staff, loan_id, original=None, *, tare_count=0):
+def verify_report(staff, loan_id, station_pdf=None, *, tare_count=0, customer="Release Test One", packet="000123"):
     path = f"loans/{loan_id}/report.pdf"
     view = check(staff.get(path), 200)
     download = check(staff.get(path, params={"download": True}), 200)
@@ -176,12 +191,15 @@ def verify_report(staff, loan_id, original=None, *, tare_count=0):
         assert "etag" not in response.headers and "last-modified" not in response.headers
         report = PdfReader(BytesIO(response.content))
         pages = [page.extract_text() for page in report.pages]
-        assert "Release Test One" in pages[0] and loan_id in pages[0]
-        if original:
-            assert original == evidence(staff, detail(staff, loan_id)["result"]["station_pdf_url"])
-            station = [page.extract_text() for page in PdfReader(BytesIO(original)).pages]
+        assert customer in pages[0] and loan_id in pages[0]
+        if station_pdf:
+            station = [page.extract_text() for page in PdfReader(BytesIO(station_pdf)).pages]
             assert pages[-len(station):] == station
             summary = " ".join(pages[:-len(station)])
+            assert "SYNTHETIC STATION REPORT" not in summary and "Station report updated after" not in summary
+            if tare_count == 0:
+                assert "Jewellery capture" in summary
+                continue
             assert "Loan timing" in summary
             page_image_heights = []
 
@@ -196,7 +214,7 @@ def verify_report(staff, loan_id, original=None, *, tare_count=0):
                 page_image_heights.append(heights)
             assert sum(map(len, page_image_heights)) == 1 + tare_count
             assert max(page_image_heights[0]) >= 250, page_image_heights
-            assert "000123" in summary and "70.410" in summary
+            assert packet in summary and "70.410" in summary
             assert "Pledge captured" in summary and "Release captured" in summary
             if tare_count == 2:
                 assert "13.125" in summary and "Loan closure" in summary
@@ -207,13 +225,14 @@ def verify_report(staff, loan_id, original=None, *, tare_count=0):
             assert len(pages) == 1 and "Pending capture" in pages[0]
 
 
-def pledge(staff, machine, loan_id, packet):
+def pledge(staff, machine, loan_id, packet, *, with_pdf=False):
     job = check(staff.post(f"loans/{loan_id}/capture-pledge-tare"), 200).json()["job"]
     assert job["operation"] == "pledge"
     assert check(machine.post("check-in"), 200).json()["job"] == job
     path = f"jobs/{job['job_id']}"
     job = check(machine.post(path + "/acknowledge"), 200).json()["job"]
     manifest, files = capture_payload(job, packet, "pledge")
+    station_pdf = add_station_pdf(manifest, files, "pledge") if with_pdf else None
     check(upload(machine, path, dict(manifest, verification_result="MISMATCH"), files), 422)
     check(upload(machine, path, dict(manifest, confirmed=False), files), 422)
     assert detail(staff, loan_id)["status"] == "draft"
@@ -226,9 +245,12 @@ def pledge(staff, machine, loan_id, packet):
     assert datetime.fromisoformat(timing["pledge_captured_at"]) == datetime.fromisoformat(manifest["captured_at"])
     assert timing["release_captured_at"] is None and timing["elapsed_seconds"] is None
     assert evidence(staff, loan["pledge"]["result"]["photo_url"]) == files["pledge_photo"][1]
+    if with_pdf:
+        assert evidence(staff, loan["pledge"]["result"]["station_pdf_url"]) == station_pdf
+    return station_pdf
 
 
-def release(staff, machine, url, settings, loan_id, packet, *, wrong_first, reused_start=False):
+def release(staff, machine, url, settings, loan_id, packet, *, wrong_first, reused_start=False, with_pdf=False):
     base = f"loans/{loan_id}"
     start = base + "/capture-release-tare"
     close = base + "/close"
@@ -246,6 +268,11 @@ def release(staff, machine, url, settings, loan_id, packet, *, wrong_first, reus
     job = check(machine.post(path + "/acknowledge"), 200).json()["job"]
     assert check(machine.post("check-in"), 200).json()["job"] == job
     manifest, files = capture_payload(job, packet, "release")
+    station_pdf = add_station_pdf(manifest, files, "release") if with_pdf else None
+    if with_pdf:
+        check(upload(machine, path, manifest, {"release_photo": files["release_photo"]}), 422)
+        check(upload(machine, path, manifest, files | {"station_report": ("invalid.pdf", b"invalid", "application/pdf")}), 422)
+        check(upload(machine, path, dict(manifest, station_pdf="release_photo"), files), 422)
     if wrong_first:
         wrong = packet.lstrip("0")
         bad_packet = dict(manifest, packet_id=wrong, barcode=wrong, printed_packet_number=wrong)
@@ -282,6 +309,10 @@ def release(staff, machine, url, settings, loan_id, packet, *, wrong_first, reus
     check(staff.post(base + f"/jobs/{job_id}/cancel"), 409)
     assert check(upload(machine, path, manifest, files), 200).json() == dict(result, duplicate=True)
     check(upload(machine, path, dict(manifest, weight_g=1), files), 409)
+    if with_pdf:
+        changed_files = files.copy()
+        add_station_pdf(manifest.copy(), changed_files, "pledge")
+        check(upload(machine, path, manifest, changed_files), 409)
     accepted = detail(staff, loan_id)
     assert accepted["status"] == "active" and accepted["closure"] is None
     stored = accepted["release"]["result"]
@@ -300,6 +331,8 @@ def release(staff, machine, url, settings, loan_id, packet, *, wrong_first, reus
     assert closed["closure"]["closed_by"] == check(staff.get("auth/me"), 200).json()["id"]
     assert closed["pledge"] == accepted["pledge"] and closed["release"] == accepted["release"]
     assert evidence(staff, stored["photo_url"]) == files["release_photo"][1]
+    if with_pdf:
+        assert evidence(staff, stored["station_pdf_url"]) == station_pdf
     evidence(staff, closed["pledge"]["result"]["photo_url"])
     evidence(staff, closed["result"]["station_pdf_url"])
     assert check(staff.get("loans", params={"status": "active", "q": packet}), 200).json()["loans"] == []
@@ -308,11 +341,13 @@ def release(staff, machine, url, settings, loan_id, packet, *, wrong_first, reus
     assert check(machine.post("check-in"), 200).json()["job"] is None
     with psycopg.connect(settings["LOS_DATABASE_URL"]) as db:
         assert db.execute("SELECT count(*) FROM release_results WHERE job_id = %s", (job_id,)).fetchone() == (1,)
-        assert db.execute("SELECT kind FROM private_media WHERE job_id = %s", (job_id,)).fetchall() == [("release_photo",)]
+        expected_media = [("release_photo",), ("station_pdf",)] if with_pdf else [("release_photo",)]
+        assert db.execute("SELECT kind FROM private_media WHERE job_id = %s ORDER BY kind", (job_id,)).fetchall() == expected_media
         assert db.execute("SELECT status FROM job_events WHERE job_id = %s ORDER BY id", (job_id,)).fetchall() == [
             ("queued",), ("acknowledged",), ("completed",),
         ]
     print(f"Verified {'wrong-packet retry and access controls' if wrong_first else 'successful release'}, closure and replay for {loan_id}.", flush=True)
+    return station_pdf
 
 
 def main():
@@ -329,10 +364,17 @@ def main():
             check(staff.post(f"loans/{first}/capture-release-tare"), 409)
             check(staff.post(f"loans/{first}/capture-pledge-tare"), 409)
             exercise(staff, url, settings, first)
+            original_url = detail(staff, first)["result"]["station_pdf_url"]
+            original = evidence(staff, original_url)
+            verify_report(staff, first, original)
             second = draft(staff, settings, "Release Test Two")
             blocker = draft(staff, settings, "Release Test Busy Station")
             cancel_capture(staff, machine, second, blocker, "capture_jewellery", acknowledged=False)
             cancel_capture(staff, machine, second, blocker, "capture_jewellery", acknowledged=True)
+            page = check(staff.get("loans", params={"q": second, "limit": 1}), 200).json()
+            row, = page["loans"]
+            assert (row["loan_id"], row["status"], row["job_status"]) == (second, "draft", "queued")
+            assert page["next_before"] is None
             assert poll(machine)["status"] == "completed"
             jewellery = detail(staff, second)
             assert [event["status"] for event in jewellery["history"]] == [
@@ -345,14 +387,15 @@ def main():
             print("Verified queued jewellery cancellation, in-progress revocation and recapture.", flush=True)
             cancel_capture(staff, machine, first, second, "pledge", acknowledged=False)
             cancel_capture(staff, machine, first, second, "pledge", acknowledged=True)
-            pledge(staff, machine, first, "000123")
+            pledge_pdf = pledge(staff, machine, first, "000123", with_pdf=True)
             pledge(staff, machine, second, "000124")
-            original = evidence(staff, detail(staff, first)["result"]["station_pdf_url"])
-            verify_report(staff, first, original, tare_count=1)
+            verify_report(staff, first, pledge_pdf, tare_count=1)
             print("Pledge regressions passed, including mismatch rejection, activation, retained photo and upload replay.", flush=True)
-            for query in ("000123", first):
+            for query, loan_id, packet in (("000123", first, "000123"), (first, first, "000123"), (second, second, "000124")):
                 matches = check(staff.get("loans", params={"q": query, "status": "active"}), 200).json()["loans"]
-                assert [(row["loan_id"], row["pledge_packet_number"]) for row in matches] == [(first, "000123")]
+                assert [(row["loan_id"], row["status"], row["job_status"], row["pledge_packet_number"]) for row in matches] == [
+                    (loan_id, "active", "completed", packet),
+                ]
             assert check(staff.get("loans", params={"q": "123", "status": "active"}), 200).json()["loans"] == []
             check(staff.post(f"loans/{blocker}/capture-jewellery"), 200)
             assert str(blocker) in check(staff.post(f"loans/{first}/capture-release-tare"), 409).json()["detail"]
@@ -365,9 +408,13 @@ def main():
                 db.execute("INSERT INTO stations (id, branch_code, name, credential_hash) VALUES (%s, %s, %s, %s)", (
                     "000-ALTERNATE", settings["LOS_BRANCH_CODE"], "Alternate station", digest("unused"),
                 ))
-            release(staff, machine, url, settings, first, "000123", wrong_first=False, reused_start=True)
+            release_pdf = release(staff, machine, url, settings, first, "000123", wrong_first=False,
+                                  reused_start=True, with_pdf=True)
             release(staff, machine, url, settings, second, "000124", wrong_first=True)
-            verify_report(staff, first, original, tare_count=2)
+            verify_report(staff, first, release_pdf, tare_count=2)
+            assert evidence(staff, original_url) == original
+            legacy_pdf = evidence(staff, detail(staff, second)["result"]["station_pdf_url"])
+            verify_report(staff, second, legacy_pdf, tare_count=2, customer="Release Test Two", packet="000124")
             timing = detail(staff, first)["tare_timing"]
             assert datetime.fromisoformat(timing["pledge_captured_at"]) == datetime.fromisoformat("2026-12-04T08:01:02Z")
             assert datetime.fromisoformat(timing["release_captured_at"]) == datetime.fromisoformat("2026-12-04T09:02:09Z")
@@ -375,6 +422,7 @@ def main():
             print("Verified saved capture timing, appended station pages and the separate original PDF.", flush=True)
         with server(settings) as url, httpx.Client(base_url=url + "/api/v1/") as staff:
             login(staff, settings["LOS_STAFF_USERNAME"], settings["LOS_STAFF_PASSWORD"], native=True)
+            verify_report(staff, first, release_pdf, tare_count=2)
             for loan_id in (first, second):
                 closed = detail(staff, loan_id)
                 assert closed["status"] == "closed" and closed["closure"]["closed_at"]

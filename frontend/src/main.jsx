@@ -214,9 +214,7 @@ function PhotoField({ file, setFile }) {
   const [opening, setOpening] = useState(false)
   const video = useRef(null)
   const picker = useRef(null)
-  const cameraPicker = useRef(null)
   const mounted = useRef(false)
-  const cameraAvailable = window.isSecureContext && Boolean(navigator.mediaDevices?.getUserMedia)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
@@ -237,20 +235,28 @@ function PhotoField({ file, setFile }) {
 
   async function startCamera() {
     setError('')
-    if (!cameraAvailable) {
-      cameraPicker.current.click()
+    if (!window.isSecureContext) {
+      setError('Open LOS over HTTPS to use this device’s camera.')
+      return
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError('Camera access is unavailable in this browser.')
       return
     }
     setOpening(true)
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false })
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'user' } }, audio: false })
       if (mounted.current) setCamera(stream)
       else stream.getTracks().forEach(track => track.stop())
     } catch (err) {
       if (mounted.current) {
-        setError(err.name === 'NotAllowedError'
-          ? 'Allow camera access in your browser settings and try again.'
-          : 'No camera is available. Connect one or choose an image.')
+        if (err.name === 'NotFoundError') {
+          setError('No camera detected.')
+        } else if (err.name === 'NotAllowedError') {
+          setError('Allow camera access in your browser settings and try again.')
+        } else {
+          setError('Could not open the camera. Check that it is connected and available, then try again.')
+        }
       }
     } finally {
       if (mounted.current) setOpening(false)
@@ -295,14 +301,12 @@ function PhotoField({ file, setFile }) {
       </div>
       <div className="upload-actions">
         <input ref={picker} type="file" accept={photoTypes} hidden onChange={choose} />
-        <input ref={cameraPicker} type="file" accept="image/*" capture="user" hidden onChange={choose} />
         <button type="button" className="button secondary" onClick={() => picker.current.click()}>Choose file</button>
         <button type="button" className="button secondary" disabled={Boolean(camera) || opening}
           onClick={startCamera}><Camera size={16} /> {opening ? 'Opening…' : 'Use camera'}</button>
         {file && <button type="button" className="icon-button" aria-label="Remove photo" onClick={() => setFile(null)}><X size={18} /></button>}
       </div>
     </div>
-    {!cameraAvailable && <p className="field-help">Use camera opens the device camera on supported phones. Live preview requires HTTPS or localhost.</p>}
     {camera && <div className="camera-preview">
       <video ref={video} aria-label="Customer camera preview" autoPlay playsInline muted onLoadedData={() => setCameraReady(true)} />
       <div className="button-row"><button type="button" className="button primary" onClick={takePhoto} disabled={!cameraReady}>Take photo</button>
@@ -342,8 +346,9 @@ function NewLoan({ branches, openLoan, onError }) {
           {branches.map(branch => <option key={branch.code} value={branch.code}>{branch.name} ({branch.code})</option>)}
         </select></label>
         <label>Customer name<input name="customer_name" required maxLength={120} autoComplete="off" placeholder="Enter customer name" /></label>
-        <label>Declared jewellery count<input className="count-input" name="declared_piece_count" type="number" min="1" max="999" step="1"
-          required placeholder="1–999" /></label>
+        <label>Declared jewellery count<input className="count-input" name="declared_piece_count" type="text" inputMode="numeric"
+          required pattern="(?!0+$)[0-9]{1,3}" title="Enter a positive count using up to three digits."
+          onChange={event => { event.currentTarget.value = event.currentTarget.value.replace(/[^0-9]/g, '') }} /></label>
         <PhotoField file={file} setFile={setFile} />
         <Notice>{error || (!branches.length && 'Your account has no assigned branches.')}</Notice>
         <div className="form-end">

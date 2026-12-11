@@ -152,21 +152,25 @@ Send the result to the same `POST /station/jobs/{job_id}/result` endpoint using 
   "packet_id": "PKT-00123",
   "barcode": "PKT-00123",
   "printed_packet_number": "PKT-00123",
-  "photo": "pledge_photo"
+  "photo": "pledge_photo",
+  "station_pdf": "station_report"
 }
 ```
 
-Map `packet_id` to the station's verified packet number, `barcode` to `result.packet.barcode`, `printed_packet_number` to `result.packet.printed_packet_number` and `verification_result` to `result.packet.status`. All three identifiers are required strings, up to 160 characters, so leading zeros are preserved. `verification_message` is optional and may contain the station's displayed verification text (up to 500 characters). Send the measured `weight_g` and the original, timezone-aware `captured_at` from the verified tare. Use that same capture time for confirmation and upload retries. The photo limit is 12 MiB and 24 million pixels. The tare upload carries one image. The station can generate its own local PDF at verification time and label the evidence “Awaiting upload confirmation” until the operator selects Confirm Upload.
+Map `packet_id` to the station's verified packet number, `barcode` to `result.packet.barcode`, `printed_packet_number` to `result.packet.printed_packet_number` and `verification_result` to `result.packet.status`. All three identifiers are required strings, up to 160 characters, so leading zeros are preserved. `verification_message` is optional and may contain the station's displayed verification text (up to 500 characters). Send the measured `weight_g` and the original, timezone-aware `captured_at` from the verified tare. Use that same capture time for confirmation and upload retries. The photo limit is 12 MiB and 24 million pixels.
+
+Attach the updated full station report for this loan after pledge tare as the PDF part named by `station_pdf`. The PDF field name must differ from the photo field name. The PDF limit is 32 MiB. LOS also accepts photo-only uploads from older station clients.
 
 ```bash
 curl --fail-with-body "$LOS_BASE/station/jobs/$PLEDGE_JOB_ID/result" \
   -H "X-Station-ID: $LOS_STATION_ID" \
   -H "Authorization: Bearer $LOS_STATION_TOKEN" \
   --form-string "manifest=$(cat pledge-manifest.json)" \
-  -F "pledge_photo=@pledge-packet.png;type=image/png"
+  -F "pledge_photo=@pledge-packet.png;type=image/png" \
+  -F "station_report=@pledge-station.pdf;type=application/pdf"
 ```
 
-A successful response has HTTP 200 and `{"job": {...}, "duplicate": false}`. The enclosed job has `operation: "pledge"`, `status: "completed"`, and a populated `completed_at`. The LOS commits the verified result, photo, audit event and Active loan status in one transaction. Replaying the same manifest and photo returns `duplicate: true`.
+A successful response has HTTP 200 and `{"job": {...}, "duplicate": false}`. The enclosed job has `operation: "pledge"`, `status: "completed"`, and a populated `completed_at`. LOS commits the verified result, photo, any attached PDF, audit event and Active loan status in one transaction. Replaying the same manifest and files returns `duplicate: true`.
 
 ## Capture and upload confirmed release tare
 
@@ -208,7 +212,8 @@ Resolve the original local session by the string `loan_id`. Use its numeric `ses
   "packet_id": "000123",
   "barcode": "000123",
   "printed_packet_number": "000123",
-  "photo": "release_photo"
+  "photo": "release_photo",
+  "station_pdf": "station_report"
 }
 ```
 
@@ -217,10 +222,13 @@ curl --fail-with-body "$LOS_BASE/station/jobs/$RELEASE_JOB_ID/result" \
   -H "X-Station-ID: $LOS_STATION_ID" \
   -H "Authorization: Bearer $LOS_STATION_TOKEN" \
   --form-string "manifest=$(cat release-manifest.json)" \
-  -F "release_photo=@release-packet.png;type=image/png"
+  -F "release_photo=@release-packet.png;type=image/png" \
+  -F "station_report=@release-station.pdf;type=application/pdf"
 ```
 
 Use the pledge field mappings and limits for release. The three identifiers are strings and are trimmed of surrounding whitespace. The case-sensitive comparison of submitted `packet_id` to the stored pledge preserves leading zeros. LOS requires the boolean `true`, literal `MATCH`, a finite weight from 0 to 1,000,000 grams, a timezone-aware capture timestamp and one readable JPEG or PNG file. The photo is limited to 12 MiB and 24 million pixels. `verification_message` is optional. LOS retains the weight for review. Weight comparison and tolerance are pending agreement on the physical tare procedure.
+
+Attach the updated full station report for this loan after release tare using the same `station_pdf` format as pledge.
 
 HTTP 200 returns `{"job": { ... }, "duplicate": false}`, with the release job's `status` set to `completed` and its original `acknowledged_at` plus `completed_at`. The loan stays Active until staff confirm closure. An identical upload returns the same completed job, including its timestamps, with `duplicate: true`, even after staff close the loan.
 
@@ -251,7 +259,7 @@ Release errors use a JSON `detail` field, for example:
 | 409 | `Acknowledge the job before submitting results.` | Acknowledge the same job ID. |
 | 422 | `Confirm a release tare with a verified barcode and printed packet match.` | Capture a verified packet and obtain operator confirmation on the same job. |
 | 422 | `Release packet number does not match the original pledge packet number.` | Check the physical packet against the original pledge, then capture again on the same job. |
-| 422 | `Supply exactly one distinct file for every manifest reference.` | Send the single file part named in the manifest. Invalid fields and unreadable photo bytes also return 422 with details. |
+| 422 | `Supply exactly one distinct file for every manifest reference.` | Send one file part for each distinct file name referenced in the manifest. Invalid fields and invalid media also return 422 with details. |
 | 409 | `This job already has a different completed submission.` | Reconcile with LOS. The accepted evidence and completion timestamp are retained. |
 
 After a release result is rejected with HTTP 422 before completion, the release job stays acknowledged, the loan stays Active and the station can submit corrected evidence under the same job ID.
@@ -275,7 +283,7 @@ The web UI uses a private same-origin session cookie. Android can post `{"userna
 | POST | `/loans/{loan_id}/jobs/{job_id}/cancel` | Empty body. Cancels a queued or acknowledged jewellery, pledge or release request. Returns `{job,reused}`. Completed requests return 409. Each repeat targets the same ID, even if a replacement exists. |
 | POST | `/loans/{loan_id}/jobs/{job_id}/confirm-station-idle` | JSON body `{"confirmed":true}` after physically verifying the station has exited the cancelled capture and is idle. Records the staff confirmation, releases the station, and returns `{job}`. |
 | POST | `/loans/{loan_id}/close` | JSON body `{"confirmed":true}` after explicit staff confirmation. Requires an Active loan with a completed, verified release result. Returns HTTP 200 as shown below. |
-| GET | `/loans/{loan_id}/report.pdf` | Branch-authorized report with a fresh LOS summary followed by the jewellery-capture station PDF when available. Responses use `Cache-Control: private, no-store`. Add `?download=true` for an attachment. Download the original station PDF separately from `station_pdf_url`. |
+| GET | `/loans/{loan_id}/report.pdf` | Branch-authorized report with a fresh LOS summary followed by one station PDF. LOS uses the release PDF if available, then the pledge PDF, then the original jewellery PDF. Responses use `Cache-Control: private, no-store`. Add `?download=true` for an attachment. Each uploaded PDF is available at its result's `station_pdf_url`. |
 | GET | `/media/{media_id}` | Private bytes for the authorized branch. The station PDF is served as a download. |
 
 Result records replace each submitted `photo` key with `photo_url` and `station_pdf` with `station_pdf_url`. Media URLs include the `/api/v1` prefix and require the staff session. Render capture timestamps in the loan's `timezone`. OpenAPI is available at `/docs`.

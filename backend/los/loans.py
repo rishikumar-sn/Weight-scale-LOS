@@ -88,7 +88,12 @@ def list_loans(q: Annotated[str, Query(max_length=160)] = "",
             p.manifest->>'packet_id' AS pledge_packet_number
         FROM loans l JOIN branches b ON b.code = l.branch_code
         JOIN staff_branch_access sb ON sb.branch_code = l.branch_code
-        LEFT JOIN station_jobs j ON j.loan_id = l.id AND j.operation = %s
+        LEFT JOIN LATERAL (
+            SELECT id, status FROM station_jobs
+            WHERE loan_id = l.id AND operation = %s
+            ORDER BY (status = 'cancelled'), cancelled_at DESC NULLS LAST
+            LIMIT 1
+        ) j ON true
         LEFT JOIN jewellery_results r ON r.job_id = j.id
         LEFT JOIN station_jobs pledge ON pledge.loan_id = l.id AND pledge.operation = %s AND pledge.status = 'completed'
         LEFT JOIN pledge_results p ON p.job_id = pledge.id

@@ -7,3 +7,5 @@ Pillow>=13,<14
 pillow-heif>=1.9,<2
 pypdf>=6.19,<8
 weasyprint>=68,<70
+cryptography>=43,<50
+av>=14,<18

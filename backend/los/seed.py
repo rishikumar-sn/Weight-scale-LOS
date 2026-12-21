@@ -77,12 +77,10 @@ def seed():
         """, (staff["id"], code)).fetchone()
         if assigned is None:
             raise ValueError("Existing staff account belongs to another branch. Use a new username.")
-        current = conn.execute("SELECT branch_code FROM stations WHERE id = %s", (os.environ["LOS_STATION_ID"],)).fetchone()
-        if current and current["branch_code"] != code:
-            raise ValueError("Existing station belongs to another branch. Use a new station ID for a new branch.")
         conn.execute("""
             INSERT INTO stations (id, branch_code, name, credential_hash) VALUES (%s, %s, %s, %s)
             ON CONFLICT (id) DO UPDATE SET name = excluded.name, credential_hash = excluded.credential_hash
+            WHERE stations.pairing_token IS NULL
         """, (os.environ["LOS_STATION_ID"], code, os.environ["LOS_STATION_NAME"], digest(station_token)))
 
 

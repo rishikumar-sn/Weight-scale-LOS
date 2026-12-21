@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { ArrowDownToLine, Building2, Plus, Search } from 'lucide-react'
 
 export function BranchOptions({ branches }) {
@@ -24,14 +24,40 @@ function downloadFile(filename, content, type) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function downloadCsv(filename, record) {
+function csvText(record) {
   function cell(value) {
-    const text = String(value)
-    const safe = /^[\s]*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text
+    const text = String(value ?? '')
+    const safe = /^[\s]*[=+@-]|^['\t\r\n]/.test(text) ? "'" + text : text
     return '"' + safe.replaceAll('"', '""') + '"'
   }
-  const csv = [Object.keys(record), Object.values(record)].map(row => row.map(cell).join(',')).join('\r\n') + '\r\n'
-  downloadFile(filename, '\uFEFF' + csv, 'text/csv;charset=utf-8')
+  return [Object.keys(record), Object.values(record)].map(row => row.map(cell).join(',')).join('\r\n') + '\r\n'
+}
+
+function downloadCsv(filename, record) {
+  downloadFile(filename, '\uFEFF' + csvText(record), 'text/csv;charset=utf-8')
+}
+
+function profileJson(record) {
+  const { url, station_id, branch_code, timezone, token } = record
+  return JSON.stringify({ url, station_id, branch_code, timezone, token }, null, 2) + '\n'
+}
+
+function PairingFiles({ record, preview = false }) {
+  const [format, setFormat] = useState('')
+  const filename = 'station-' + record.station_id
+  return <>
+    <div className="button-row">
+      <button type="button" className="button secondary" onClick={() => downloadCsv(filename + '.csv', record)}><ArrowDownToLine size={17} /> Download CSV</button>
+      <button type="button" className="button secondary" onClick={() => downloadFile(filename + '.json', profileJson(record), 'application/json')}><ArrowDownToLine size={17} /> Download JSON</button>
+      {preview && <>
+        <button type="button" className="button secondary" aria-pressed={format === 'csv'} onClick={() => setFormat(format === 'csv' ? '' : 'csv')}>View CSV</button>
+        <button type="button" className="button secondary" aria-pressed={format === 'json'} onClick={() => setFormat(format === 'json' ? '' : 'json')}>View JSON</button>
+      </>}
+    </div>
+    {format && <pre className="pairing-preview" aria-label={format.toUpperCase() + ' preview'}>
+      {format === 'csv' ? csvText(record) : profileJson(record)}
+    </pre>}
+  </>
 }
 
 export function MachineEnrollment({ branches, api, Notice, onError, onSaved }) {
@@ -58,11 +84,6 @@ export function MachineEnrollment({ branches, api, Notice, onError, onSaved }) {
       setSaving(false)
     }
   }
-  function downloadProfile() {
-    const { url, station_id, branch_code, timezone, token } = record
-    downloadFile('station-' + station_id + '.json',
-      JSON.stringify({ url, station_id, branch_code, timezone, token }, null, 2) + '\n', 'application/json')
-  }
   return <details className="card admin-enrollment">
     <summary><Plus size={19} /> Add machine</summary>
     <form className="fields admin-form" onSubmit={submit}>
@@ -81,14 +102,98 @@ export function MachineEnrollment({ branches, api, Notice, onError, onSaved }) {
     </form>
     {record && <div className="admin-download" role="status">
       <strong>{record.station_id} registered for {record.branch_code}</strong>
-      <p>Save the pairing file before leaving this page. Transfer it privately to this machine.</p>
-      <div className="button-row">
-        <button className="button primary" onClick={() => downloadCsv('station-' + record.station_id + '.csv', record)}><ArrowDownToLine size={17} /> Download machine CSV</button>
-        <button className="button secondary" onClick={downloadProfile}>Download pairing JSON</button>
-        <button className="button secondary" onClick={() => setRecord(null)}>Done</button>
-      </div>
+      <p>Transfer the pairing file privately. You can download it again from the Stations tab.</p>
+      <PairingFiles record={record} />
+      <button className="button secondary" onClick={() => setRecord(null)}>Done</button>
     </div>}
   </details>
+}
+
+export function MachineSettings({ action, station, branches, api, Notice, onError, onSaved, onClose }) {
+  const dialog = useRef(null)
+  const [record, setRecord] = useState(null)
+  const [recover, setRecover] = useState(false)
+  const [replace, setReplace] = useState(false)
+  const [loading, setLoading] = useState(action === 'pairing')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const path = '/admin/machines/' + encodeURIComponent(station.id)
+
+  useEffect(() => { dialog.current.showModal() }, [])
+  useEffect(() => {
+    if (action !== 'pairing') return
+    let active = true
+    api(path + '/pairing').then(data => { if (active) setRecord(data) }).catch(err => {
+      if (active) {
+        onError(err)
+        setError(err.message)
+        setRecover(err.status === 409)
+      }
+    }).finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [action, api, onError, path])
+
+  async function submit(event) {
+    event.preventDefault()
+    const fields = Object.fromEntries(new FormData(event.currentTarget))
+    setError('')
+    setSaving(true)
+    try {
+      const data = await api(path + '/' + action, {
+        method: action === 'pairing' ? 'PUT' : 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(action === 'pairing' && replace ? { ...fields, replace } : fields),
+      })
+      setRecord(data)
+      if (action === 'branch') onSaved()
+    } catch (err) {
+      onError(err)
+      setError(err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <dialog ref={dialog} className="machine-dialog card" onClose={onClose} aria-labelledby="machine-dialog-title">
+    <div className="card-toolbar">
+      <h2 id="machine-dialog-title">{action === 'pairing' ? 'Pairing files' : 'Reassign station'}</h2>
+      <button type="button" className="button secondary" onClick={() => dialog.current.close()}>Close</button>
+    </div>
+    <div className="machine-dialog-body">
+      <p><strong>{station.name}</strong> · {station.id}</p>
+      {loading && <p role="status">Loading pairing details…</p>}
+      <Notice>{error}</Notice>
+      {action === 'pairing' && record && <>
+        <p>Branch {record.branch_code}. Transfer these files privately.</p>
+        {replace && <p role="status">Replacement token issued. Import the new pairing file on the machine before it reconnects.</p>}
+        <PairingFiles record={record} preview />
+      </>}
+      {action === 'pairing' && recover && !record && <form className="fields" onSubmit={submit}>
+        <label>LOS address reachable by the machine
+          <input name="url" type="url" maxLength={512} required defaultValue={window.location.origin} />
+        </label>
+        {replace ? <p>Issuing a replacement revokes the current token. Import the new pairing file to reconnect the machine.</p>
+          : <label>Token from the existing pairing file
+            <input name="token" type="password" autoComplete="off" maxLength={256} required />
+          </label>}
+        <div className="button-row">
+          <button className="button primary" disabled={saving}>{saving ? 'Saving…' : replace ? 'Issue replacement token' : 'Save existing token'}</button>
+          <button type="button" className="button secondary" disabled={saving} onClick={() => { setReplace(!replace); setError('') }}>
+            {replace ? 'Use existing token' : 'I don’t have the token'}
+          </button>
+        </div>
+      </form>}
+      {action === 'branch' && (record ? <p role="status">Station reassigned to {record.branch_name} ({record.branch_code}). Download the updated pairing file from the station’s new branch and import it on the machine.</p>
+        : <form className="fields" onSubmit={submit}>
+          <p>Current branch {station.branch_name} ({station.branch_code}).</p>
+          <label>Destination branch<select name="branch_code" defaultValue="" required>
+            <option value="" disabled>Choose a branch</option>
+            <BranchOptions branches={branches.filter(branch => branch.code !== station.branch_code)} />
+          </select></label>
+          <button className="button primary" disabled={saving}>{saving ? 'Reassigning…' : 'Reassign station'}</button>
+        </form>)}
+    </div>
+  </dialog>
 }
 
 export function BranchDirectory({ branches, api, Header, Notice, onError }) {

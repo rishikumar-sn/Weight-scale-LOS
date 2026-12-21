@@ -4,7 +4,11 @@ Use the same `weightScaleinstall-flow` bundle on every device. Keep the existing
 
 ## Register a machine in LOS
 
-Sign in as `super.admin`, open **Stations**, and select **Add machine**. Choose the branch code, enter the machine name, station ID and hardware serial number, and confirm the LOS address the machine can reach. Select **Register machine**, then download the CSV or JSON from the confirmation. Each file contains an individual machine credential. Transfer the corresponding file privately and keep it out of the shared installation bundle.
+Sign in as `super.admin`, open **Stations**, and select **Add machine**. Choose the branch code, enter the machine name, station ID and hardware serial number, and confirm the LOS address the machine can reach. Select **Register machine**, then download the CSV or JSON from the confirmation. Use **Pairing files** on the station row to view or download either format again. Each file contains an individual machine credential. Transfer the corresponding file privately and keep it out of the shared installation bundle.
+
+For an older station whose pairing details are unavailable, enter the existing token from its original CSV or JSON and save it. If the token is lost, use **I don’t have the token** and **Issue replacement token**. This invalidates the former token. Import the newly issued file on the machine to reconnect it.
+
+LOS encrypts retrievable tokens using the server's `LOS_PAIRING_SECRET` when configured, otherwise it uses the database password. Keep that secret stable across server moves and restores. If the encryption secret changes, re-save affected credentials from existing pairing files or issue replacements.
 
 For CSV, copy [pair_station_csv.py](../scripts/pair_station_csv.py) and the downloaded file to the machine. From its Weight Scale app directory, run:
 
@@ -60,3 +64,7 @@ The import tests the credential and branch against LOS before saving it locally.
 Open **Inspection** on the device and check the ID and local preflight. In LOS, sign in as the super administrator and use the branch filter in **Inspection** to confirm the same ID, a recent sample and the hardware states. Start with one additional station and complete a fictional jewellery, pledge and release sequence before repeating the process on other devices.
 
 When a branch has several enabled stations, choose a station on the loan before requesting jewellery capture. Pledge uses the jewellery station because it holds the local session. Release uses the station from the original verified pledge. If a station needs replacement while it still holds required local evidence, retain its data and coordinate the handover before starting tare.
+
+## Reassign a machine to another branch
+
+In **Stations**, select **Reassign** on the machine row, choose the destination branch and confirm. The station keeps its ID and pairing token. Existing loan records stay with their original branches. LOS blocks the move while a capture or reset is pending, or while an existing loan needs pledge or release tare on the station. After the move, open **Pairing files** and import the updated profile on the machine to apply the new branch and time zone.

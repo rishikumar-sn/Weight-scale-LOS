@@ -3,12 +3,14 @@
 import argparse
 import csv
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 PROFILE_FIELDS = ("url", "station_id", "branch_code", "timezone", "token")
+SHEET_ESCAPE = re.compile(r"^'(?=\s*[=+@-]|['\t\r\n])")
 
 
 def read_profile(csv_path):
@@ -22,7 +24,7 @@ def read_profile(csv_path):
             raise ValueError("The machine CSV must contain exactly one complete machine row.")
         if any(not row[field] or not row[field].strip() for field in PROFILE_FIELDS):
             raise ValueError("The machine pairing details are incomplete.")
-        return {field: row[field] for field in PROFILE_FIELDS}
+        return {field: SHEET_ESCAPE.sub("", row[field]) for field in PROFILE_FIELDS}
 
 
 def main():

@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field, StrictBool
 
 from .auth import branch_admin, staff
@@ -15,6 +15,8 @@ from .jobs import (
 from .loan_report import render_loan_report
 from .media import save_media
 from .report_images import report_preview
+from .report_revisions import latest_report
+from .station_videos import current_loan_video, loan_videos
 
 router = APIRouter(tags=["Loan workspace"])
 LOAN_FIELDS = """
@@ -61,7 +63,7 @@ def branches(actor=Depends(staff), conn=Depends(database)):
 @router.get("/stations")
 def stations(actor=Depends(staff), conn=Depends(database)):
     rows = conn.execute(f"""
-        SELECT s.id, s.name, s.serial_number, s.branch_code, s.last_seen_at, b.name AS branch_name,
+        SELECT s.id, s.name, s.serial_number, s.branch_code, s.enabled, s.last_seen_at, b.name AS branch_name,
             b.timezone, j.id AS job_id, j.status AS job_status,
             j.operation AS job_operation, coalesce(l.loan_number, j.loan_id::text) AS loan_id, {RESET_PENDING} AS reset_pending
         FROM stations s
@@ -69,8 +71,8 @@ def stations(actor=Depends(staff), conn=Depends(database)):
         JOIN staff_branch_access sb ON sb.branch_code = s.branch_code
         LEFT JOIN station_jobs j ON j.station_id = s.id AND {STATION_OCCUPIED}
         LEFT JOIN loans l ON l.id = j.loan_id
-        WHERE sb.staff_id = %s AND s.enabled ORDER BY s.id
-    """, (actor["id"],)).fetchall()
+        WHERE sb.staff_id = %s AND (s.enabled OR %s) ORDER BY s.id
+    """, (actor["id"], actor["role"] == "super_admin")).fetchall()
     return [station_view(row) for row in rows]
 
 
@@ -165,6 +167,7 @@ def get_loan(loan_id: LoanID, actor=Depends(staff), conn=Depends(database)):
 
 def loan_details(conn, loan):
     loan_id = loan.pop("record_id")
+    station_report = latest_report(conn, loan_id)
     closure = None
     entries = {}
     for row in loan_job_details(conn, loan_id):
@@ -182,12 +185,21 @@ def loan_details(conn, loan):
                          (loan_id,)).fetchone()
     pledge = entries.get(PLEDGE)
     release = entries.get(RELEASE)
+    videos = loan_videos(conn, loan_id)
+    for operation, entry in entries.items():
+        if result := entry["result"]:
+            captures = result["items"] + result["group_photos"] if operation == JEWELLERY else [result]
+            for capture in captures:
+                if video := videos.get(capture["photo_url"]):
+                    capture["video"] = video
     pledge_time = tare_capture_time(pledge)
     release_time = tare_capture_time(release)
     return {
         **loan,
         "customer_photo_url": f"/api/v1/media/{photo['id']}" if photo else None,
         **entries.get(JEWELLERY, {"job": None, "history": [], "result": None}),
+        "station_report": station_report,
+        "loan_video": current_loan_video(conn, loan_id),
         "pledge": pledge,
         "release": release,
         "tare_timing": {
@@ -207,11 +219,11 @@ def tare_capture_time(entry):
 
 
 @router.get("/loans/{loan_id}/report.pdf")
-def loan_report(loan_id: LoanID, download: bool = False, actor=Depends(staff), conn=Depends(database)):
+def loan_report(loan_id: LoanID, request: Request, download: bool = False, actor=Depends(staff), conn=Depends(database)):
     loan = visible_loan(conn, actor["id"], loan_id)
     record_id = loan["record_id"]
     details = loan_details(conn, loan)
-    pdf = render_loan_report(conn, record_id, details)
+    pdf = render_loan_report(conn, record_id, details, base_url=str(request.base_url))
     disposition = "attachment" if download else "inline"
     return Response(pdf, media_type="application/pdf", headers={
         "Content-Disposition": f'{disposition}; filename="EMBSYS-LOS-{loan_id}.pdf"',
@@ -329,6 +341,8 @@ def start_job(conn, actor, loan_id, operation, selected_station=None):
     if not station or not station["enabled"]:
         message = "The original pledge station is disabled." if operation == RELEASE else "The capture station is disabled."
         raise HTTPException(409, message)
+    if station["branch_code"] != loan["branch_code"]:
+        raise HTTPException(409, "This capture station belongs to another branch.")
     busy = station_assignment(conn, station_id)
     if busy:
         if busy["reset_pending"]:
@@ -359,6 +373,7 @@ def private_media(media_id: UUID, preview: bool = False, actor=Depends(staff), c
             SELECT pdf.id, (item->>'item_number')::int AS item_number
             FROM jewellery_results r
             JOIN private_media pdf ON pdf.job_id = r.job_id AND pdf.kind = 'station_pdf'
+                AND '/api/v1/media/' || pdf.id::text = r.manifest->>'station_pdf_url'
             CROSS JOIN LATERAL jsonb_array_elements(r.manifest->'items') AS item
             WHERE r.job_id = %s AND item->>'photo_url' = %s
         """, (row["job_id"], f"/api/v1/media/{media_id}")).fetchone()

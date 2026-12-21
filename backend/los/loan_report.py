@@ -2,13 +2,17 @@ from base64 import b64encode
 from datetime import datetime
 from html import escape
 from io import BytesIO
+from math import isfinite
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from PIL import Image, ImageOps
 from pypdf import PdfReader, PdfWriter
-from pypdf.errors import PyPdfError
+from pypdf.annotations import Link
 from weasyprint import HTML
+
+from .report_revisions import PDF_ERRORS, page_video_links
+from .station_videos import video_url
 
 
 REPORT_STYLES = """
@@ -81,18 +85,27 @@ def capture_status(entry, default):
 
 
 def latest_station_pdf(conn, record_id, loan):
-    for entry in (loan["release"], loan["pledge"], loan):
-        result = entry["result"] if entry else None
-        if result and (url := result.get("station_pdf_url")):
-            content = media_content(conn, record_id, "station_pdf", job_id=entry["job"]["job_id"], url=url)
-            if content is not None:
-                return content
+    if report := loan["station_report"]:
+        content = media_content(conn, record_id, "station_pdf", job_id=report["job_id"], url=report["station_pdf_url"])
+        if content is not None:
+            return content
     if loan["result"]:
         raise HTTPException(422, "The station PDF for this loan is missing.")
     return None
 
 
-def render_loan_report(conn, record_id, loan):
+def recording_annotations(reader):
+    for page_number, page in enumerate(reader.pages):
+        for (job_id, field), rectangle in page_video_links(page):
+            try:
+                coordinates = tuple(float(value) for value in rectangle.get_object())
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if len(coordinates) == 4 and all(isfinite(value) for value in coordinates):
+                yield page_number, field, video_url(job_id, field), coordinates
+
+
+def render_loan_report(conn, record_id, loan, *, base_url):
     loan_id = loan["loan_id"]
     timezone = ZoneInfo(loan["timezone"])
     customer_photo = photo_markup(media_content(conn, record_id, "customer_photo"), "Customer photo", "customer-photo")
@@ -170,25 +183,50 @@ def render_loan_report(conn, record_id, loan):
                 <p>{escape(closure["closed_by_name"])} · {report_date(closure["closed_at"], timezone)}</p>
             </section>
         """)
+    origin = base_url.rstrip("/")
+    current_video = loan["loan_video"]
+    current_url = origin + current_video["url"] if current_video else None
     station_pdf = latest_station_pdf(conn, record_id, loan)
+    reader = None
+    annotations = []
     if station_pdf:
         content.append("<p>Weight Scale Automation report follows.</p>")
+        try:
+            reader = PdfReader(BytesIO(station_pdf))
+            if reader.is_encrypted or not reader.pages:
+                raise ValueError("Encrypted or empty station PDF")
+            annotations = list(recording_annotations(reader))
+        except PDF_ERRORS as exc:
+            raise HTTPException(422, "The uploaded station PDF could not be merged.") from exc
+    if current_url:
+        # Reuse the station's printed link, even when it points to an earlier merge.
+        existing = next(((page, rect) for page, field, _, rect in annotations if field == "loan_video"), None)
+        annotations = []
+        if existing:
+            page, rect = existing
+            annotations.append((page, "loan_video", current_url, rect))
+        else:
+            content.append(f'<p><a href="{escape(current_url, quote=True)}">Watch loan capture video</a></p>')
+    elif annotations:
+        legacy_refs = {video_url(ref["job_id"], ref["video"]) for ref in loan["station_report"]["report_video_refs"]}
+        annotations = [(page, field, origin + path, rect) for page, field, path, rect in annotations
+                       if field != "loan_video" and path in legacy_refs]
     html = f'''<!doctype html><html lang="en"><meta charset="utf-8">
         <title>EMBSYS LOS Loan {loan_id}</title><meta name="author" content="EMBSYS LOS">
         <style>{REPORT_STYLES}</style>{"".join(content)}'''
     summary = HTML(string=html).write_pdf()
-    if station_pdf is None:
+    if reader is None:
         return summary
 
     with PdfWriter() as combined:
         combined.append(BytesIO(summary), import_outline=False)
         try:
-            reader = PdfReader(BytesIO(station_pdf))
-            if reader.is_encrypted or not reader.pages:
-                raise ValueError("Encrypted or empty station PDF")
+            first_station_page = len(combined.pages)
             for page in reader.pages:
                 combined.add_page(page, excluded_keys=("/AA", "/Annots"))
-        except (PyPdfError, OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
+            for page, _, url, rect in annotations:
+                combined.add_annotation(first_station_page + page, Link(rect=rect, url=url))
+        except PDF_ERRORS as exc:
             raise HTTPException(422, "The uploaded station PDF could not be merged.") from exc
         combined.add_metadata({"/Title": f"EMBSYS LOS Loan {loan_id}", "/Author": "EMBSYS LOS"})
         output = BytesIO()

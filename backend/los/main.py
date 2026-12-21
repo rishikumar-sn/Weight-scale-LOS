@@ -11,7 +11,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
 
-from . import administration, auth, inspection, jobs, loans
+from . import administration, auth, inspection, jobs, loans, station_videos
 from .db import connect
 from .media import MAX_IMAGE_BYTES, MAX_RESULT_BYTES, MIB
 
@@ -40,7 +40,7 @@ class RequestPolicy:
                     "img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; "
                     "form-action 'self'; frame-ancestors 'none'"
                 ) if path not in {"/docs", "/redoc"} else "frame-ancestors 'none'"
-                if api:
+                if api or path.startswith("/reports/station-jobs/"):
                     headers["Cache-Control"] = "private, no-store"
             await send(message)
 
@@ -52,7 +52,7 @@ class RequestPolicy:
                 same_origin = (urlsplit(origin).scheme, urlsplit(origin).netloc) == (scope["scheme"], host)
                 if not same_origin:
                     return await JSONResponse({"detail": "Origin is not allowed."}, 403)(scope, receive, add_headers)
-            is_result = path.startswith("/api/v1/station/jobs/") and path.endswith("/result")
+            is_result = path.startswith("/api/v1/station/jobs/") and path.endswith(("/result", "/video-result"))
             content_type = headers.get("content-type", "").lower()
             limit = MAX_RESULT_BYTES if is_result else MAX_IMAGE_BYTES + MIB if "multipart/" in content_type else MIB
             length = headers.get("content-length")
@@ -85,7 +85,7 @@ def health():
     return {"status": "ok", "service": "EMBSYS LOS"}
 
 
-for router in (auth.router, loans.router, jobs.router, inspection.router, administration.router):
+for router in (auth.router, loans.router, jobs.router, station_videos.router, inspection.router, administration.router):
     app.include_router(router, prefix="/api/v1")
 
 
@@ -93,6 +93,8 @@ for router in (auth.router, loans.router, jobs.router, inspection.router, admini
 def api_not_found(unmatched: str):
     raise HTTPException(404, "API endpoint not found.")
 
+
+app.include_router(station_videos.browser)
 
 app.mount("/", StaticFiles(directory=Path(os.getenv("LOS_WEB_DIR", "../frontend/dist")),
                            html=True, check_dir=False), name="web")

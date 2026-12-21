@@ -1,0 +1,300 @@
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 8058cc3..07040df 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -495,18 +495,24 @@ def _current_los_tare_capture(session_ref: int, mode: str, job_id: str) -> dict[
+ def _open_los_session(job: dict[str, Any]) -> dict[str, Any]:
+     with loan_lock:
+         if job["operation"] == "capture_jewellery":
+-            return repository.open_los_loan(
++            session = repository.open_los_loan(
+                 job["loan_id"], _timestamp(), job["declared_piece_count"], job["job_id"],
+             )
+-        session = repository.find_loan(job["loan_id"])
+-        if (
+-            session is None or not session["los_job_id"] or not session["jewellery_completed_at"]
+-            or session["declared_piece_count"] != job["declared_piece_count"]
+-        ):
+-            raise ValueError(f"{job['operation'].title()} tare requires the original completed jewellery session on this machine.")
+-        capture = _current_los_tare_capture(session["id"], job["operation"], job["job_id"])
+-        if capture and capture.get("loan_packet"):
+-            session["confirmed_tare_capture"] = capture
++        else:
++            session = repository.find_loan(job["loan_id"])
++            if (
++                session is None or not session["los_job_id"] or not session["jewellery_completed_at"]
++                or session["declared_piece_count"] != job["declared_piece_count"]
++            ):
++                raise ValueError(f"{job['operation'].title()} tare requires the original completed jewellery session on this machine.")
++            capture = _current_los_tare_capture(session["id"], job["operation"], job["job_id"])
++            if capture and capture.get("loan_packet"):
++                session["confirmed_tare_capture"] = capture
++
++        los_loan_id = job.get("los_loan_id")
++        if los_loan_id and session["los_loan_id"] != los_loan_id:
++            repository.set_los_loan_id(session["id"], los_loan_id)
++            session["los_loan_id"] = los_loan_id
+         return session
+ 
+ 
+diff --git a/backend/app/services/los_bridge.py b/backend/app/services/los_bridge.py
+index 6c86ded..57c891b 100644
+--- a/backend/app/services/los_bridge.py
++++ b/backend/app/services/los_bridge.py
+@@ -49,6 +49,7 @@ class LOSBridge:
+             "phase": "connecting" if self.url else "standalone",
+             "session_ref": None,
+             "loan_id": None,
++            "los_loan_id": None,
+             "job_id": None,
+             "operation": None,
+             "expected_packet_number": None,
+@@ -114,9 +115,11 @@ class LOSBridge:
+         return self.connection.request(route, body=body, headers=headers)
+ 
+     def _job(self, job):
++        los_loan_id = job.get("los_loan_id")
+         if (
+             job["station_id"] != self.station_id or job["operation"] not in ("capture_jewellery", "pledge", "release")
+             or not re.fullmatch(r"[0-9]{8}", job["loan_id"])
++            or (los_loan_id is not None and (not isinstance(los_loan_id, str) or not los_loan_id.strip()))
+             or type(job["declared_piece_count"]) is not int or not 1 <= job["declared_piece_count"] <= 999
+             or str(UUID(job["job_id"])) != job["job_id"]
+         ):
+@@ -145,8 +148,8 @@ class LOSBridge:
+             self._wake.wait(max(0, next_poll - monotonic()))
+ 
+     def _idle(self, message, **changes):
+-        self.update(phase="idle", session_ref=None, loan_id=None, job_id=None, operation=None,
+-                    expected_packet_number=None, message=message, **changes)
++        self.update(phase="idle", session_ref=None, loan_id=None, los_loan_id=None, job_id=None,
++                    operation=None, expected_packet_number=None, message=message, **changes)
+ 
+     def _marker(self, state, job_id):
+         return self.outbox / f".{state}-{job_id}"
+@@ -247,7 +250,10 @@ class LOSBridge:
+             expected = job.get("expected_packet_number")
+             if acknowledged.get("expected_packet_number", expected) != expected:
+                 raise ValueError("The station could not confirm the LOS packet number.")
+-            job = dict(acknowledged, expected_packet_number=expected)
++            job = dict(
++                acknowledged, expected_packet_number=expected,
++                los_loan_id=acknowledged.get("los_loan_id") or job.get("los_loan_id"),
++            )
+         elif job["status"] != "acknowledged":
+             raise ValueError("EMBSYS LOS returned an inactive assignment.")
+ 
+@@ -257,7 +263,8 @@ class LOSBridge:
+         ):
+             raise ValueError("EMBSYS LOS did not provide a valid pledge packet number for release.")
+         session = self.open_session(job)
+-        assignment = {"session_ref": session["id"], "loan_id": job["loan_id"],
++        los_loan_id = session.get("los_loan_id") or job.get("los_loan_id") or job["loan_id"]
++        assignment = {"session_ref": session["id"], "loan_id": job["loan_id"], "los_loan_id": los_loan_id,
+                       "job_id": job_id, "operation": job["operation"],
+                       "expected_packet_number": expected_packet}
+         ready_for_upload = (
+@@ -272,7 +279,7 @@ class LOSBridge:
+                 self.update(phase="uploading", message="Sending evidence to EMBSYS LOS.", **assignment)
+             elif self._state["job_id"] != job_id or self._state["phase"] != "uploading":
+                 self._result_source = None
+-                self.update(phase="capturing", message=f"Loan {job['loan_id']} assigned by EMBSYS LOS.", **assignment)
++                self.update(phase="capturing", message=f"Loan {los_loan_id} assigned by EMBSYS LOS.", **assignment)
+         self._upload_ready.set()
+ 
+     def _run_uploads(self):
+@@ -372,10 +379,12 @@ class LOSBridge:
+                 return
+             # Record receipt before removing the immutable replay files.
+             self._marker("accepted", job_id).mkdir(exist_ok=True)
+-            if self._state["job_id"] == job_id:
+-                self._idle(f"Loan {job['loan_id']} evidence received by EMBSYS LOS.", last_uploaded=job["loan_id"])
++            active = self._state["job_id"] == job_id
++            los_loan_id = job.get("los_loan_id") or (self._state["los_loan_id"] if active else None) or job["loan_id"]
++            if active:
++                self._idle(f"Loan {los_loan_id} evidence received by EMBSYS LOS.", last_uploaded=los_loan_id)
+             else:
+-                self.update(last_uploaded=job["loan_id"])
++                self.update(last_uploaded=los_loan_id)
+         shutil.rmtree(folder, ignore_errors=True)
+ 
+ 
+diff --git a/backend/app/services/session_report.py b/backend/app/services/session_report.py
+index b0def30..f3ecb40 100644
+--- a/backend/app/services/session_report.py
++++ b/backend/app/services/session_report.py
+@@ -150,8 +150,9 @@ def generate_session_report(reports: ReportService, session: dict, records: list
+ 
+     gross = sum(state["weight_g"] for state in individual if state.get("weight_g") is not None)
+     different_first_image = first_image != first_accepted
++    los_loan_id = session.get("los_loan_id")
+     summary = [
+-        pair("Session ID", session["session_id"]),
++        pair("Loan ID" if los_loan_id else "Session ID", los_loan_id or session["session_id"]),
+         *([pair("Declared jewel count", session["declared_piece_count"])] if session.get("declared_piece_count") is not None else []),
+         pair("Individual jewels captured", len(individual)),
+         pair("Individual weight total", _weight(gross) if individual else "Pending"),
+diff --git a/backend/app/storage/repository.py b/backend/app/storage/repository.py
+index e4e918b..7da5c3e 100644
+--- a/backend/app/storage/repository.py
++++ b/backend/app/storage/repository.py
+@@ -81,10 +81,13 @@ class CaptureRepository:
+                     declared_piece_count INTEGER
+                 )
+             """)
+-            if "declared_piece_count" not in {row["name"] for row in connection.execute("PRAGMA table_info(loans)")}:
++            loan_columns = {row["name"] for row in connection.execute("PRAGMA table_info(loans)")}
++            if "declared_piece_count" not in loan_columns:
+                 connection.execute("ALTER TABLE loans ADD COLUMN declared_piece_count INTEGER")
+-            if "los_job_id" not in {row["name"] for row in connection.execute("PRAGMA table_info(loans)")}:
++            if "los_job_id" not in loan_columns:
+                 connection.execute("ALTER TABLE loans ADD COLUMN los_job_id TEXT")
++            if "los_loan_id" not in loan_columns:
++                connection.execute("ALTER TABLE loans ADD COLUMN los_loan_id TEXT")
+             columns = {row["name"] for row in connection.execute("PRAGMA table_info(captures)")}
+             for name, definition in (
+                 ("loan_id", "INTEGER REFERENCES loans(id)"),
+@@ -221,6 +224,10 @@ class CaptureRepository:
+                 raise ValueError(f"Loan {loan_id} conflicts with an existing station session. Check the LOS assignment.")
+             return dict(session)
+ 
++    def set_los_loan_id(self, session_ref: int, los_loan_id: str) -> None:
++        with self._lock, self._connect() as connection:
++            connection.execute("UPDATE loans SET los_loan_id = ? WHERE id = ?", (los_loan_id, session_ref))
++
+     def get_loan(self, id: int) -> dict[str, Any] | None:
+         with self._connect() as connection:
+             row = connection.execute("SELECT * FROM loans WHERE id = ?", (id,)).fetchone()
+@@ -255,13 +262,14 @@ class CaptureRepository:
+                     GROUP BY loans.id
+                 )
+                 SELECT * FROM summaries
+-                WHERE (instr(lower(loan_id), lower(?)) > 0 OR instr(lower(packet_number), lower(?)) > 0)
++                WHERE (instr(lower(loan_id), lower(?)) > 0 OR instr(lower(los_loan_id), lower(?)) > 0
++                       OR instr(lower(packet_number), lower(?)) > 0)
+                     AND (? IS NULL OR (release_at IS NULL AND
+                          ((? = 'pledge' AND pledge_at IS NULL) OR (? = 'release' AND pledge_at IS NOT NULL))))
+                 ORDER BY max(coalesce(julianday(last_capture_at), 0), julianday(initiated_at),
+                              coalesce(julianday(jewellery_completed_at), 0)) DESC, id DESC
+                 LIMIT ? OFFSET ?
+-            """, (search, search, eligible, eligible, eligible, limit, offset))
++            """, (search, search, search, eligible, eligible, eligible, limit, offset))
+             return [dict(row) for row in rows]
+ 
+     def finish_loan(self, id: int, completed_at: str) -> None:
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 671a0db..0e56339 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -690,7 +690,7 @@ export default function App() {
+         setHistoryVersion(version => version + 1);
+         setMessage(assignedTare
+           ? "Review the verified packet and weight, then confirm upload."
+-          : `Accepted ${tareMode} tare for ${tareSession.session_id}. ${captured.packet_verification}`);
++          : `Accepted ${tareMode} tare for ${tareSession.los_loan_id ?? tareSession.session_id}. ${captured.packet_verification}`);
+       } else {
+         setError(captured.packet_verification);
+         setMessage("Adjust the packet and try the scan again.");
+@@ -1258,7 +1258,7 @@ export default function App() {
+               <section className="sessionHeader">
+                 <div className="sessionHeaderLine sessionOverview">
+                   <div>
+-                    <h2>{los?.enabled ? "Loan" : "Session"} {session.session_id}</h2>
++                    <h2>{los?.enabled ? "Loan" : "Session"} {session.los_loan_id ?? session.session_id}</h2>
+                     <dl className="sessionMetadata">
+                       <div>
+                         <dt>Started</dt>
+@@ -1446,7 +1446,7 @@ export default function App() {
+                   <>
+                     <div className="sessionHeaderLine tareSessionSelection">
+                       <div>
+-                        <strong>{assignedTare ? "Loan" : "Session"} {tareSession.session_id}</strong>
++                        <strong>{assignedTare ? "Loan" : "Session"} {tareSession.los_loan_id ?? tareSession.session_id}</strong>
+                         {tareSession.packet_number && <p>Pledge packet {tareSession.packet_number}</p>}
+                       </div>
+                       {standalone && <button className="secondary" disabled={busy} onClick={() => {
+diff --git a/frontend/src/sessionHistory.tsx b/frontend/src/sessionHistory.tsx
+index b018964..b5b74ad 100644
+--- a/frontend/src/sessionHistory.tsx
++++ b/frontend/src/sessionHistory.tsx
+@@ -5,6 +5,7 @@ export type TareMode = "pledge" | "release";
+ export type SessionRow = {
+   id: number;
+   session_id: string;
++  los_loan_id?: string | null;
+   initiated_at: string;
+   declared_piece_count?: number | null;
+   jewellery_completed_at: string | null;
+@@ -165,7 +166,7 @@ export function SessionHistory({ mode, refresh = 0, disabled = false, onSelect }
+                   {"session_id" in record ? (
+                     <>
+                       <div>
+-                        <strong>{record.session_id}</strong>
++                        <strong>{record.los_loan_id ?? record.session_id}</strong>
+                         <span>Started <CaptureTime value={record.initiated_at} /></span>
+                         {record.last_capture_at && <span className="latestCapture">Latest capture <CaptureTime value={record.last_capture_at} /></span>}
+                         <span>Jewellery {record.jewellery_completed_at ? "complete" : "in progress"} · Pledge {record.pledge_at ? "saved" : "pending"} · Release {record.release_at ? "saved" : "pending"}</span>
+diff --git a/scripts/verify_los_cancellation.py b/scripts/verify_los_cancellation.py
+index 207f175..d6debee 100644
+--- a/scripts/verify_los_cancellation.py
++++ b/scripts/verify_los_cancellation.py
+@@ -107,9 +107,11 @@ class TestLOS:
+         self.server.server_close()
+         self.thread.join()
+ 
+-    def assign(self, operation, loan=FICTIONAL_LOANS[0]):
++    def assign(self, operation, loan=FICTIONAL_LOANS[0], *, los_loan_id=None):
+         self.job = dict(job_id=str(uuid4()), loan_id=loan, station_id="TEST-STATION",
+                         operation=operation, declared_piece_count=1, status="queued")
++        if los_loan_id is not None:
++            self.job["los_loan_id"] = los_loan_id
+         if operation == "release":
+             self.job["expected_packet_number"] = PACKET
+         return self.job.copy()
+@@ -399,8 +401,11 @@ def verify(backend, los, root, physical):
+         station.stop()
+ 
+     backend.los_bridge = station = bridge()
+-    release = los.assign("release")
++    release_display_id = "BM4281-26-000001"
++    release = los.assign("release", los_loan_id=release_display_id)
+     station._poll()
++    assert status()["los_loan_id"] == release_display_id
++    assert client.get("/api/los/release-capture").json()["session"]["los_loan_id"] == release_display_id
+     with patch.object(backend.captures.packet_scanner, "scan", return_value={
+         **verified_packet(), "packet_number": "90000999",
+     }):
+@@ -414,13 +419,23 @@ def verify(backend, los, root, physical):
+     assert confirm(release, release_capture["id"]).status_code == 200
+     station._poll()
+     station._upload(backend._prepare_los_result(*station._result_source))
+-    report(release["loan_id"], 2, f"Pledge tare | {PACKET}", f"Release tare | {PACKET}")
++    report(release["loan_id"], 2, release_display_id, f"Pledge tare | {PACKET}", f"Release tare | {PACKET}")
+     assert release["job_id"] in los.accepted
+ 
+     # Verify multipart retains real group files, timestamps, weight and the station PDF.
+     backend.los_bridge = station = bridge()
+-    job = los.assign("capture_jewellery", "90000103")
++    public_loan_id = "BM4281-26-000003"
++    job = los.assign("capture_jewellery", "90000103", los_loan_id=public_loan_id)
+     station._poll()
++    live = status()
++    assert live["loan_id"] == job["loan_id"] and live["los_loan_id"] == public_loan_id
++    session_ref = live["session_ref"]
++    assert client.get(f"/api/sessions/{session_ref}").json()["los_loan_id"] == public_loan_id
++    assert client.get("/api/sessions", params={"q": public_loan_id}).json()[0]["id"] == session_ref
++    backend.los_bridge = station = bridge()
++    station._poll()
++    assert status()["session_ref"] == session_ref
++    assert status()["los_loan_id"] == public_loan_id
+     manifest = {"items": [{"photo": "item_1"}],
+                 "group_photos": [{"photo": "group_1", "captured_at": STAMP, "combined_weight_g": 6.25}],
+                 "station_pdf": "station_report"}
+@@ -429,6 +444,7 @@ def verify(backend, los, root, physical):
+     pdf = b"%PDF-test-fixture"
+     folder = stage_result(station.outbox, job["job_id"], manifest, {"item_1": photo, "group_1": photo}, pdf)
+     station._upload(folder)
++    assert status()["last_uploaded"] == public_loan_id
+     fields = los.accepted[job["job_id"]][1]
+     assert fields["group_1"].startswith(b"\xff\xd8") and fields["station_report"] == pdf
+     assert json.loads(fields["manifest"]) == manifest

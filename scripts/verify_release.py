@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from threading import Barrier
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -225,7 +226,7 @@ def verify_report(staff, loan_id, station_pdf=None, *, tare_count=0, customer="R
             assert len(pages) == 1 and "Pending capture" in pages[0]
 
 
-def pledge(staff, machine, loan_id, packet, *, with_pdf=False):
+def pledge(staff, machine, loan_id, packet, *, with_pdf=False, occupied_packet=None):
     job = check(staff.post(f"loans/{loan_id}/capture-pledge-tare"), 200).json()["job"]
     assert job["operation"] == "pledge"
     assert check(machine.post("check-in"), 200).json()["job"] == job
@@ -233,14 +234,28 @@ def pledge(staff, machine, loan_id, packet, *, with_pdf=False):
     job = check(machine.post(path + "/acknowledge"), 200).json()["job"]
     manifest, files = capture_payload(job, packet, "pledge")
     station_pdf = add_station_pdf(manifest, files, "pledge") if with_pdf else None
+    if occupied_packet:
+        conflict = check(machine.post(path + "/check-pledge-packet", json={"packet_id": occupied_packet}), 409).json()
+        assert conflict["detail"]["code"] == "packet_in_use"
+        rejected = dict(manifest, packet_id=occupied_packet, barcode=occupied_packet, printed_packet_number=occupied_packet)
+        assert check(upload(machine, path, rejected, files), 409).json() == conflict
+        current = detail(staff, loan_id)
+        assert current["status"] == "draft" and current["pledge"]["result"] is None
+        assert check(machine.post("check-in"), 200).json()["job"] == job
+    assert check(machine.post(path + "/check-pledge-packet", json={"packet_id": packet}), 200).json() == {"available": True}
     check(upload(machine, path, dict(manifest, verification_result="MISMATCH"), files), 422)
+    check(upload(machine, path, dict(manifest, printed_packet_number=packet + "0"), files), 422)
+    check(upload(machine, path, dict(manifest, barcode=None, printed_packet_number=None), files), 422)
     check(upload(machine, path, dict(manifest, confirmed=False), files), 422)
     assert detail(staff, loan_id)["status"] == "draft"
+    if occupied_packet:
+        manifest.update(verification_result="OCR_ONLY", barcode="")
     completed = check(upload(machine, path, manifest, files), 200).json()
     assert completed["job"]["status"] == "completed" and not completed["duplicate"]
     assert check(upload(machine, path, manifest, files), 200).json() == dict(completed, duplicate=True)
     loan = detail(staff, loan_id)
     assert loan["status"] == "active" and loan["pledge"]["result"]["packet_id"] == packet
+    assert loan["pledge"]["result"]["verification_result"] == manifest["verification_result"]
     timing = loan["tare_timing"]
     assert datetime.fromisoformat(timing["pledge_captured_at"]) == datetime.fromisoformat(manifest["captured_at"])
     assert timing["release_captured_at"] is None and timing["elapsed_seconds"] is None
@@ -250,7 +265,44 @@ def pledge(staff, machine, loan_id, packet, *, with_pdf=False):
     return station_pdf
 
 
-def release(staff, machine, url, settings, loan_id, packet, *, wrong_first, reused_start=False, with_pdf=False):
+def race_pledges(staff, contenders, packet):
+    uploads = []
+    for machine, loan_id in contenders:
+        job = check(staff.post(f"loans/{loan_id}/capture-pledge-tare"), 200).json()["job"]
+        path = f"jobs/{job['job_id']}"
+        check(machine.post(path + "/acknowledge"), 200)
+        check(machine.post(path + "/check-pledge-packet", json={"packet_id": packet}), 200)
+        uploads.append((machine, path, *capture_payload(job, packet, "pledge")))
+
+    ready = Barrier(len(uploads), timeout=5)
+
+    def submit(result):
+        ready.wait()
+        return upload(*result)
+
+    with ThreadPoolExecutor(max_workers=len(uploads)) as concurrent:
+        responses = list(concurrent.map(submit, uploads))
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    winner = next(index for index, response in enumerate(responses) if response.status_code == 200)
+    loser = 1 - winner
+    assert responses[loser].json()["detail"]["code"] == "packet_in_use"
+    assert detail(staff, contenders[winner][1])["status"] == "active"
+    rejected = detail(staff, contenders[loser][1])
+    assert rejected["status"] == "draft" and rejected["pledge"]["result"] is None
+    machine, path, manifest, files = uploads[loser]
+    # Packet numbers are strings. A number with fewer leading zeros is distinct.
+    replacement = packet.lstrip("0")
+    manifest.update(verification_result="QR_ONLY", packet_id=replacement, qr_code=replacement)
+    manifest.pop("barcode")
+    manifest.pop("printed_packet_number")
+    check(upload(machine, path, manifest, files), 200)
+    assert check(upload(machine, path, manifest, files), 200).json()["duplicate"]
+    loan = detail(staff, contenders[loser][1])
+    assert loan["status"] == "active" and loan["pledge"]["result"]["qr_code"] == replacement
+
+
+def release(staff, machine, url, settings, loan_id, packet, *, wrong_first, reused_start=False, with_pdf=False,
+            other_active_packet=None):
     base = f"loans/{loan_id}"
     start = base + "/capture-release-tare"
     close = base + "/close"
@@ -269,13 +321,18 @@ def release(staff, machine, url, settings, loan_id, packet, *, wrong_first, reus
     assert check(machine.post("check-in"), 200).json()["job"] == job
     manifest, files = capture_payload(job, packet, "release")
     station_pdf = add_station_pdf(manifest, files, "release") if with_pdf else None
+    if other_active_packet:
+        wrong = dict(manifest, packet_id=other_active_packet, barcode=other_active_packet,
+                     printed_packet_number=other_active_packet)
+        assert "original pledge" in check(upload(machine, path, wrong, files), 422).json()["detail"]
     if with_pdf:
         check(upload(machine, path, manifest, {"release_photo": files["release_photo"]}), 422)
         check(upload(machine, path, manifest, files | {"station_report": ("invalid.pdf", b"invalid", "application/pdf")}), 422)
         check(upload(machine, path, dict(manifest, station_pdf="release_photo"), files), 422)
     if wrong_first:
         wrong = packet.lstrip("0")
-        bad_packet = dict(manifest, packet_id=wrong, barcode=wrong, printed_packet_number=wrong)
+        bad_packet = dict(manifest, verification_result="BARCODE_ONLY", packet_id=wrong, barcode=wrong,
+                          printed_packet_number=None)
         assert "original pledge" in check(upload(machine, path, bad_packet, files), 422).json()["detail"]
         check(upload(machine, path, dict(manifest, verification_result="OCR_ONLY"), files), 422)
         check(upload(machine, path, dict(manifest, confirmed=False), files), 422)
@@ -304,6 +361,7 @@ def release(staff, machine, url, settings, loan_id, packet, *, wrong_first, reus
                 assert check(other.post("check-in"), 200).json()["job"] is None
                 check(upload(other, path, manifest, files), 404)
                 check(upload(outsider, "station/" + path, manifest, files), 401)
+        manifest.update(verification_result="BARCODE_ONLY", printed_packet_number=None)
     result = check(upload(machine, path, manifest, files), 200).json()
     assert not result["duplicate"] and result["job"]["status"] == "completed"
     check(staff.post(base + f"/jobs/{job_id}/cancel"), 409)
@@ -388,7 +446,7 @@ def main():
             cancel_capture(staff, machine, first, second, "pledge", acknowledged=False)
             cancel_capture(staff, machine, first, second, "pledge", acknowledged=True)
             pledge_pdf = pledge(staff, machine, first, "000123", with_pdf=True)
-            pledge(staff, machine, second, "000124")
+            pledge(staff, machine, second, "000124", occupied_packet="000123")
             verify_report(staff, first, pledge_pdf, tare_count=1)
             print("Pledge regressions passed, including mismatch rejection, activation, retained photo and upload replay.", flush=True)
             for query, loan_id, packet in (("000123", first, "000123"), (first, first, "000123"), (second, second, "000124")):
@@ -409,8 +467,17 @@ def main():
                     "000-ALTERNATE", settings["LOS_BRANCH_CODE"], "Alternate station", digest("unused"),
                 ))
             release_pdf = release(staff, machine, url, settings, first, "000123", wrong_first=False,
-                                  reused_start=True, with_pdf=True)
+                                  reused_start=True, with_pdf=True, other_active_packet="000124")
             release(staff, machine, url, settings, second, "000124", wrong_first=True)
+            with station_client(url, "000-ALTERNATE", "unused") as alternate:
+                contenders = []
+                for client, station_id in ((machine, settings["LOS_STATION_ID"]), (alternate, "000-ALTERNATE")):
+                    loan_id = draft(staff, settings, f"Packet Claim Test {len(contenders) + 1}")
+                    check(staff.post(f"loans/{loan_id}/capture-jewellery", json={"station_id": station_id}), 200)
+                    assert poll(client)["status"] == "completed"
+                    contenders.append((client, loan_id))
+                race_pledges(staff, contenders, "000123")
+            print("Verified packet reuse after closure and one winner when two stations pledge it concurrently.", flush=True)
             verify_report(staff, first, release_pdf, tare_count=2)
             assert evidence(staff, original_url) == original
             legacy_pdf = evidence(staff, detail(staff, second)["result"]["station_pdf_url"])

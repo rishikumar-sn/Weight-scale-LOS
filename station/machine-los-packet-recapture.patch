@@ -1,0 +1,386 @@
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 07040df..084dcee 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -741,10 +741,14 @@ def create_tare_capture(payload: TareCaptureRequest, reading_id: int | None = No
+                     previous = _current_los_tare_capture(payload.session_ref, payload.mode, status["job_id"])
+                     if previous and previous.get("loan_packet"):
+                         raise HTTPException(status_code=409, detail=f"This {payload.mode} tare is already confirmed.")
++                def check_packet(number):
++                    return los_bridge.check_pledge_packet(status["job_id"], number)
++
+                 return _public_capture(captures.capture_tare(
+                     payload.mode, reading_id=reading_id, loan_id=payload.session_ref,
+                     expected_packet=status.get("expected_packet_number"), los_tare_job_id=status["job_id"],
+                     check_active=require_assignment, save_capture=save_tare,
++                    check_packet=check_packet if payload.mode == "pledge" else None,
+                 ))
+             finally:
+                 tare_capture_lock.release()
+diff --git a/backend/app/services/capture_service.py b/backend/app/services/capture_service.py
+index ced82d4..bcba868 100644
+--- a/backend/app/services/capture_service.py
++++ b/backend/app/services/capture_service.py
+@@ -344,7 +344,7 @@ class CaptureService:
+     def capture_tare(self, mode: str, reading_id: int | None = None, *,
+                      loan_id: int | None = None, expected_packet: str | None = None,
+                      los_tare_job_id: str | None = None, check_active=None,
+-                     save_capture=None) -> dict[str, Any]:
++                     save_capture=None, check_packet=None) -> dict[str, Any]:
+         """Save a packet tare image and scale reading without requiring an AprilTag."""
+         if mode not in {"pledge", "release"}:
+             raise ValueError("Tare mode must be pledge or release")
+@@ -371,6 +371,8 @@ class CaptureService:
+             check_active()
+         else:
+             packet = self.packet_scanner.scan(frame)
++        number = packet["packet_number"]
++        conflict = check_packet(number) if check_packet and number and packet["status"] == "MATCH" else None
+         capture_id = f"tare_{mode}_{now.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
+         source_dir = self.repository.session_dir(capture_id) / "capture"
+         paths = {
+@@ -400,8 +402,11 @@ class CaptureService:
+             },
+         }
+         if loan_id is not None:
+-            number = packet["packet_number"]
+-            if not number:
++            if conflict:
++                verification = conflict
++                number = None
++                state["recapture_required"] = True
++            elif not number:
+                 verification = packet["message"]
+             elif expected_packet is not None and number != expected_packet:
+                 verification = f"Packet {number} differs from pledge packet {expected_packet}. Scan the pledge packet."
+diff --git a/backend/app/services/los_bridge.py b/backend/app/services/los_bridge.py
+index 57c891b..3545573 100644
+--- a/backend/app/services/los_bridge.py
++++ b/backend/app/services/los_bridge.py
+@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
+ MAX_PHOTO_BYTES = 190 * 1024
+ MAX_PDF_BYTES = 32 * 1024 * 1024
+ MAX_REQUEST_BYTES = 256 * 1024 * 1024
++RECAPTURE_PACKET = "This packet belongs to another active loan. Replace it and recapture the pledge tare."
+ 
+ 
+ class LOSBridge:
+@@ -53,6 +54,7 @@ class LOSBridge:
+             "job_id": None,
+             "operation": None,
+             "expected_packet_number": None,
++            "recapture_id": None,
+             "message": "Connecting to EMBSYS LOS." if self.url else "",
+         }
+ 
+@@ -114,6 +116,21 @@ class LOSBridge:
+     def _request(self, route, *, body=None, headers=None):
+         return self.connection.request(route, body=body, headers=headers)
+ 
++    def check_pledge_packet(self, job_id, packet_id):
++        body = json.dumps({"packet_id": packet_id}).encode()
++        try:
++            reply = self._request(f"jobs/{job_id}/check-pledge-packet", body=body,
++                                  headers={"Content-Type": "application/json"})
++        except LOSResponseError as exc:
++            if exc.packet_in_use:
++                return RECAPTURE_PACKET
++            raise RuntimeError(f"LOS could not check this packet (HTTP {exc.status}). Try again.") from exc
++        except (OSError, TransportError, ValueError) as exc:
++            raise RuntimeError("LOS could not check this packet. Check the connection and try again.") from exc
++        if not isinstance(reply, dict) or reply.get("available") is not True:
++            raise RuntimeError("LOS could not confirm packet availability. Try again.")
++        return None
++
+     def _job(self, job):
+         los_loan_id = job.get("los_loan_id")
+         if (
+@@ -149,7 +166,7 @@ class LOSBridge:
+ 
+     def _idle(self, message, **changes):
+         self.update(phase="idle", session_ref=None, loan_id=None, los_loan_id=None, job_id=None,
+-                    operation=None, expected_packet_number=None, message=message, **changes)
++                    operation=None, expected_packet_number=None, recapture_id=None, message=message, **changes)
+ 
+     def _marker(self, state, job_id):
+         return self.outbox / f".{state}-{job_id}"
+@@ -171,9 +188,9 @@ class LOSBridge:
+     def _cleanup_cancelled(self, job_id):
+         # The cancelled marker survives crashes before cleanup or before LOS receives the acknowledgement.
+         self.cancel_capture(job_id)
+-        folder = self.outbox / job_id
+-        if folder.exists():
+-            shutil.rmtree(folder)
++        for folder in (self.outbox / job_id, self._marker("recapture", job_id)):
++            if folder.exists():
++                shutil.rmtree(folder)
+         with self._lock:
+             if self._state["job_id"] in (None, job_id):
+                 self._idle("LOS assignment cancelled. Waiting for an assignment.")
+@@ -262,6 +279,12 @@ class LOSBridge:
+             not isinstance(expected_packet, str) or not expected_packet.strip() or len(expected_packet) > 160
+         ):
+             raise ValueError("EMBSYS LOS did not provide a valid pledge packet number for release.")
++        rejected = self._marker("recapture", job_id)
++        recapture = rejected.exists()
++        if recapture:
++            # The staged upload was moved here before local cleanup. Repeat the
++            # cleanup if the app stopped before it could reopen the assignment.
++            self.cancel_capture(job_id)
+         session = self.open_session(job)
+         los_loan_id = session.get("los_loan_id") or job.get("los_loan_id") or job["loan_id"]
+         assignment = {"session_ref": session["id"], "loan_id": job["loan_id"], "los_loan_id": los_loan_id,
+@@ -272,14 +295,19 @@ class LOSBridge:
+             else session.get("confirmed_tare_capture")
+         )
+         with self._lock:
+-            if self._terminal(job_id):
++            if self._terminal(job_id) or (not recapture and rejected.exists()):
+                 return
+-            if ready_for_upload:
++            if recapture:
++                shutil.rmtree(rejected)
++                self._result_source = None
++                self.update(phase="capturing", message=RECAPTURE_PACKET, recapture_id=str(uuid4()), **assignment)
++            elif ready_for_upload:
+                 self._result_source = (job, session)
+                 self.update(phase="uploading", message="Sending evidence to EMBSYS LOS.", **assignment)
+-            elif self._state["job_id"] != job_id or self._state["phase"] != "uploading":
++            elif self._state["job_id"] != job_id or self._state["phase"] not in ("capturing", "uploading"):
+                 self._result_source = None
+-                self.update(phase="capturing", message=f"Loan {los_loan_id} assigned by EMBSYS LOS.", **assignment)
++                self.update(phase="capturing", message=f"Loan {los_loan_id} assigned by EMBSYS LOS.",
++                            recapture_id=None, **assignment)
+         self._upload_ready.set()
+ 
+     def _run_uploads(self):
+@@ -368,9 +396,21 @@ class LOSBridge:
+                 else:
+                     yield section
+ 
+-        reply = self._request(f"jobs/{job_id}/result", body=stream(), headers={
+-            "Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(size),
+-        })
++        try:
++            reply = self._request(f"jobs/{job_id}/result", body=stream(), headers={
++                "Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(size),
++            })
++        except LOSResponseError as exc:
++            if not exc.packet_in_use or "packet_id" not in manifest:
++                raise
++            with self._lock:
++                if self._terminal(job_id):
++                    return
++                folder.rename(self._marker("recapture", job_id))
++                if self._result_source and self._result_source[0]["job_id"] == job_id:
++                    self._result_source = None
++            self._wake.set()
++            return
+         job = self._job(reply["job"])
+         if job["job_id"] != job_id or job["status"] != "completed":
+             raise ValueError("EMBSYS LOS did not confirm receipt of this upload.")
+diff --git a/backend/app/services/los_station.py b/backend/app/services/los_station.py
+index e9691d0..f965e7a 100644
+--- a/backend/app/services/los_station.py
++++ b/backend/app/services/los_station.py
+@@ -32,8 +32,14 @@ def station_endpoint(url):
+ 
+ 
+ class LOSResponseError(Exception):
+-    def __init__(self, status: int):
++    def __init__(self, status: int, detail=None):
+         self.status = status
++        self.detail = detail
++
++    @property
++    def packet_in_use(self):
++        return (self.status == 409 and isinstance(self.detail, dict)
++                and self.detail.get("code") == "packet_in_use")
+ 
+ 
+ @dataclass(frozen=True)
+@@ -68,7 +74,15 @@ class StationConnection:
+                 if response.status == 204 and route.endswith(("/acknowledge-cancellation", "/samples")):
+                     return None
+                 if response.status != 200:
+-                    raise LOSResponseError(response.status)
++                    detail = None
++                    if response.status == 409:
++                        try:
++                            error = json.loads(response.read(4096))
++                            if isinstance(error, dict):
++                                detail = error.get("detail")
++                        except (UnicodeError, ValueError):
++                            pass
++                    raise LOSResponseError(response.status, detail)
+                 return json.loads(response.read(128 * 1024))
+         finally:
+             connection.close()
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 0e56339..bddc5fc 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -78,6 +78,7 @@ export default function App() {
+   const activeTareJobId: string | null = assignedTare ? los.job_id : null;
+   const [loadedTareJobId, setLoadedTareJobId] = useState<string | null>(null);
+   const tareRequest = useRef<AbortController | null>(null);
++  const handledRecaptureId = useRef<string | null>(null);
+   const assignedTareLabel = assignedTareMode === "release" ? "Release" : "Pledge";
+   const [hardwarePlatform, setHardwarePlatform] = useState("");
+   const [labels, setLabels] = useState<string[]>([]);
+@@ -669,7 +670,7 @@ export default function App() {
+     }
+   }
+ 
+-  async function captureTare(readingId?: number) {
++  async function captureTare(readingId?: number, retryDuplicate = true) {
+     if (!tareSession || tareCapture?.packet_number || tareRequest.current
+         || (!standalone && (!activeTareJobId || loadedTareJobId !== activeTareJobId))
+         || !checkCaptureUnit()) return;
+@@ -679,12 +680,20 @@ export default function App() {
+     setError("");
+     setMessage(`Capturing ${tareMode} tare weight...`);
+     try {
+-      const captured = await requestJson(`/api/tare-captures${readingId === undefined ? "" : `?reading_id=${readingId}`}`, {
++      const scan = () => requestJson(`/api/tare-captures${readingId === undefined ? "" : `?reading_id=${readingId}`}`, {
+         method: "POST",
+         body: JSON.stringify({ mode: tareMode, session_ref: tareSession.id, job_id: activeTareJobId }),
+         signal: controller.signal,
+       });
++      let captured = await scan();
+       if (controller.signal.aborted) return;
++      if (captured.recapture_required && retryDuplicate && !scaleButtonCapture && readingId === undefined) {
++        setError(captured.packet_verification);
++        setMessage("Recapturing pledge tare...");
++        captured = await scan();
++        if (controller.signal.aborted) return;
++        setError("");
++      }
+       setTareCapture(captured);
+       if (captured.packet_number) {
+         setHistoryVersion(version => version + 1);
+@@ -693,7 +702,9 @@ export default function App() {
+           : `Accepted ${tareMode} tare for ${tareSession.los_loan_id ?? tareSession.session_id}. ${captured.packet_verification}`);
+       } else {
+         setError(captured.packet_verification);
+-        setMessage("Adjust the packet and try the scan again.");
++        setMessage(captured.recapture_required
++          ? scaleButtonCapture ? "Replace the packet and press the scale button." : "Replace the packet and capture again."
++          : "Adjust the packet and try the scan again.");
+       }
+     } catch (reason: any) {
+       if (!controller.signal.aborted) {
+@@ -892,7 +903,7 @@ export default function App() {
+       controller.abort();
+       window.clearTimeout(retryTimer);
+     };
+-  }, [los?.enabled, los?.job_id, assignedSessionId, assignedTareMode, activeTareJobId, live.run_id]);
++  }, [los?.enabled, los?.job_id, los?.recapture_id, assignedSessionId, assignedTareMode, activeTareJobId, live.run_id]);
+ 
+   const currentSessionId = session?.id;
+   const hasBackgroundJobs = Boolean(session?.processing_count);
+@@ -1012,6 +1023,19 @@ export default function App() {
+     && live.camera.frame_age_ms < 2000
+     && live.camera?.capture_ready !== false
+   );
++  useEffect(() => {
++    const id = los?.recapture_id;
++    if (!id || id === handledRecaptureId.current || tareRequest.current || !tareSession || !activeTareJobId
++        || loadedTareJobId !== activeTareJobId || tareCapture?.packet_number || !cameraReady || !live.scale?.connected) return;
++    handledRecaptureId.current = id;
++    if (scaleButtonCapture) {
++      setMessage("Replace the packet and press the scale button.");
++      return;
++    }
++    void captureTare(undefined, false);
++  }, [los?.recapture_id, loadedTareJobId, activeTareJobId, tareSession, tareCapture, scaleButtonCapture,
++      cameraReady, live.scale?.connected]);
++
+   const liveDate = currentTime.toLocaleDateString("en-IN", {
+     day: "2-digit", month: "2-digit", year: "numeric",
+   });
+@@ -1508,7 +1532,7 @@ export default function App() {
+             {standalone ? message : los?.phase === "capturing" && showWorkflow ? message : los?.message || "Connecting to station…"}
+             {los?.phase === "idle" && los.last_uploaded && <p>Last uploaded loan {los.last_uploaded}</p>}
+           </div>
+-          {los?.phase === "capturing" && showWorkflow && los.message.startsWith("EMBSYS LOS") && (
++          {los?.phase === "capturing" && showWorkflow && ((los.recapture_id && !tareCapture?.packet_number) || los.message.startsWith("EMBSYS LOS")) && (
+             <div className="errorBar" role="status">{los.message}</div>
+           )}
+           {error && <div className="errorBar">{error}</div>}
+diff --git a/scripts/verify_los_cancellation.py b/scripts/verify_los_cancellation.py
+index d6debee..71eb00d 100644
+--- a/scripts/verify_los_cancellation.py
++++ b/scripts/verify_los_cancellation.py
+@@ -68,6 +68,8 @@ class TestLOS:
+         self.attempts = []
+         self.accepted = {}
+         self.result_status = 200
++        self.occupied_packet = None
++        self.reject_pledge_upload = False
+         self.result_received = Event()
+         self.release_result = Event()
+         self.release_result.set()
+@@ -143,6 +145,12 @@ class TestLOS:
+                 self.lose_reset_response = False
+                 return 503, {}
+             return 200, {"duplicate": duplicate}
++        if action == "check-pledge-packet":
++            assert self.job["job_id"] == job_id and self.job["operation"] == "pledge"
++            packet_id = json.loads(request.rfile.read(int(request.headers["Content-Length"])))["packet_id"]
++            if packet_id == self.occupied_packet:
++                return 409, {"detail": {"code": "packet_in_use"}}
++            return 200, {"available": True}
+         assert action == "result"
+         body = request.rfile.read(int(request.headers["Content-Length"]))
+         multipart = BytesParser(policy=policy.default).parsebytes(
+@@ -159,6 +167,9 @@ class TestLOS:
+             return 200, {"job": job, "duplicate": True}
+         if self.job is None or self.job["job_id"] != job_id:
+             return 410, {}
++        if self.reject_pledge_upload:
++            assert self.job["operation"] == "pledge"
++            return 409, {"detail": {"code": "packet_in_use"}}
+         if self.result_status != 200:
+             return self.result_status, {}
+         job = dict(self.job, status="completed")
+@@ -400,6 +411,39 @@ def verify(backend, los, root, physical):
+     finally:
+         station.stop()
+ 
++    backend.los_bridge = station = bridge()
++    job = los.assign("pledge", FICTIONAL_LOANS[1])
++    station._poll()
++    los.occupied_packet = PACKET
++    blocked = capture(job)
++    assert blocked.status_code == 200, blocked.text
++    rejected = blocked.json()
++    assert rejected["recapture_required"] and rejected["packet_number"] is None
++    assert confirm(job, rejected["id"]).status_code == 422
++    assert los.job["job_id"] == job["job_id"]
++    los.occupied_packet = None
++
++    # Another station can claim a packet between the local scan and the upload.
++    verified = read_capture(job)
++    assert confirm(job, verified["id"]).status_code == 200
++    station._poll()
++    los.reject_pledge_upload = True
++    staged = station.prepare_result(*station._result_source)
++    station._upload(staged)
++    assert not staged.exists() and station._marker("recapture", job["job_id"]).exists()
++    backend.los_bridge = station = bridge()
++    station._poll()
++    assert status()["phase"] == "capturing" and status()["recapture_id"]
++    assert status()["job_id"] == job["job_id"] and not station._terminal(job["job_id"])
++    assert backend.repository.get(verified["id"])["loan_packet"] is None
++    assert client.get("/api/los/pledge-capture").json()["capture"] is None
++    retaken = read_capture(job)
++    assert retaken["id"] != verified["id"] and confirm(job, retaken["id"]).status_code == 200
++    los.reject_pledge_upload = False
++    station._poll()
++    station._upload(station.prepare_result(*station._result_source))
++    assert job["job_id"] in los.accepted and status()["phase"] == "idle"
++
+     backend.los_bridge = station = bridge()
+     release_display_id = "BM4281-26-000001"
+     release = los.assign("release", los_loan_id=release_display_id)

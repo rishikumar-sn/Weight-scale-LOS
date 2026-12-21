@@ -4,7 +4,7 @@ import {
   ArrowDownToLine, ArrowLeft, ArrowRight, Building2, Camera, Check, ChevronRight, CircleAlert,
   ClipboardCheck, ClipboardList, FileText, Gem, ImagePlus, LogOut, Plus, Radio, Search, X,
 } from 'lucide-react'
-import { BranchDirectory, BranchOptions, MachineEnrollment } from './Administration.jsx'
+import { BranchDirectory, BranchOptions, MachineEnrollment, MachineSettings } from './Administration.jsx'
 import { Inspection, InspectionDetail } from './Inspection.jsx'
 import logo from './embsys_logo.svg'
 import './styles.css'
@@ -405,20 +405,28 @@ function JobPanel({ capture, timezone, station, start, cancel, confirmIdle, send
 }
 
 function TareEvidence({ result, timezone, operation }) {
+  const verification = {
+    MATCH: 'Matched',
+    BARCODE_ONLY: 'Barcode recognized',
+    OCR_ONLY: 'Printed packet number recognized',
+    QR_ONLY: 'QR code recognized',
+  }[result.verification_result]
   return <div className="pledge-evidence">
-    <a href={result.photo_url} target="_blank" rel="noreferrer">
-      <img src={result.photo_url} alt={operation === 'release' ? 'Verified release packet' : 'Verified pledge packet'} loading="lazy" />
-    </a>
+    <div>
+      <a href={result.photo_url} target="_blank" rel="noreferrer">
+        <img src={result.photo_url} alt={operation === 'release' ? 'Verified release packet' : 'Verified pledge packet'} loading="lazy" />
+      </a>
+    </div>
     <div>
       <dl className="pledge-details">
         <div><dt>Packet weight</dt><dd>{Number(result.weight_g).toFixed(3)} g</dd></div>
         <div><dt>Captured</dt><dd><time dateTime={result.captured_at}>{date(result.captured_at, timezone, true)}</time></dd></div>
         <div><dt>Packet number</dt><dd>{result.packet_id}</dd></div>
-        <div><dt>Barcode</dt><dd>{result.barcode}</dd></div>
-        <div><dt>Printed packet number</dt><dd>{result.printed_packet_number}</dd></div>
-        <div><dt>Verification</dt><dd><Badge state="completed">{result.verification_result}</Badge></dd></div>
+        {result.barcode && <div><dt>Barcode</dt><dd>{result.barcode}</dd></div>}
+        {result.printed_packet_number && <div><dt>Printed packet number</dt><dd>{result.printed_packet_number}</dd></div>}
+        {result.qr_code && <div><dt>QR code</dt><dd>{result.qr_code}</dd></div>}
+        <div><dt>Verification</dt><dd><Badge state="completed">{verification}</Badge></dd></div>
       </dl>
-      {result.verification_message && <p className="muted">{result.verification_message}</p>}
     </div>
   </div>
 }
@@ -442,7 +450,7 @@ function Evidence({ result, timezone }) {
   return <section className="card evidence-card">
     <div className="card-toolbar">
       <h2><Gem size={19} /> Jewellery evidence</h2>
-      <a className="button secondary" href={result.station_pdf_url} download><ArrowDownToLine size={17} /> Station PDF</a>
+      <a className="button secondary" href={result.station_pdf_url} download><ArrowDownToLine size={17} /> Original jewellery PDF</a>
     </div>
     {result.synthetic && <div className="synthetic-banner">Synthetic evidence · Station simulator</div>}
     <div className="evidence-weight">
@@ -553,6 +561,8 @@ function Detail({ id, stations, onError, closureView, readOnly }) {
         <div className="report-actions button-row">
           <a className="button secondary" href={reportUrl} target="_blank" rel="noreferrer"><FileText size={17} /> View LOS report</a>
           <a className="button secondary" href={reportUrl + '?download=true'} download><ArrowDownToLine size={17} /> Download LOS report</a>
+          {loan.station_report && <a className="button secondary" href={loan.station_report.station_pdf_url} download><ArrowDownToLine size={17} /> Latest station PDF</a>}
+          {loan.loan_video && <a className="button secondary" href={loan.loan_video.url} target="_blank" rel="noreferrer">Watch loan capture video</a>}
         </div>
       </section>
       {loan.tare_timing?.pledge_captured_at && <LoanTiming timing={loan.tare_timing} timezone={loan.timezone} />}
@@ -598,6 +608,7 @@ function Detail({ id, stations, onError, closureView, readOnly }) {
 
 function Stations({ stations, branches, isSuperAdmin, onSaved }) {
   const [branch, setBranch] = useState('')
+  const [settings, setSettings] = useState(null)
   const visible = branch ? stations.filter(station => station.branch_code === branch) : stations
   return <>
     <Header title="Stations" subtitle="Check station connectivity and current capture assignments." />
@@ -610,19 +621,27 @@ function Stations({ stations, branches, isSuperAdmin, onSaved }) {
         </select></label>
       </div>}
       <div className="table-wrap"><table>
-        <thead><tr><th>Station</th><th>Serial number</th><th>Branch</th><th>Connection</th><th>Current assignment</th><th>Last check-in</th></tr></thead>
+        <thead><tr><th>Station</th><th>Serial number</th><th>Branch</th><th>Connection</th><th>Current assignment</th><th>Last check-in</th>
+          {isSuperAdmin && <th>Manage</th>}
+        </tr></thead>
         <tbody>{visible.map(station => <tr key={station.id}>
           <td><strong>{station.name}</strong><small className="station-id">{station.id}{isSuperAdmin && <> · <a href={'#inspection/' + encodeURIComponent(station.id)}>Inspect</a></>}</small></td>
           <td>{station.serial_number || '—'}</td>
           <td>{station.branch_name} <small className="branch-code">{station.branch_code}</small></td>
-          <td><Badge state={station.online ? 'online' : 'offline'}>{station.online ? 'Online' : 'Offline'}</Badge></td>
+          <td><Badge state={station.enabled && station.online ? 'online' : 'offline'}>{!station.enabled ? 'Disabled' : station.online ? 'Online' : 'Offline'}</Badge></td>
           <td>{station.loan_id ? <><a className="loan-id" href={'#loan/' + station.loan_id}>{station.loan_id}</a> <Badge state={station.job_status}>{station.reset_pending ? 'Reset pending' : undefined}</Badge>
             <small className="station-id">{captureLabels[station.job_operation]}</small></> : <span className="muted">Idle</span>}</td>
           <td>{date(station.last_seen_at, station.timezone)}</td>
+          {isSuperAdmin && <td><div className="button-row">
+            <button className="button secondary" onClick={() => setSettings({ action: 'pairing', station })}>Pairing files</button>
+            <button className="button secondary" onClick={() => setSettings({ action: 'branch', station })}>Reassign</button>
+          </div></td>}
         </tr>)}</tbody>
       </table></div>
       {!visible.length && <div className="empty">No stations are registered for this selection.</div>}
     </section>
+    {settings && <MachineSettings {...settings} branches={branches} api={api} Notice={Notice}
+      onError={resetSession} onSaved={onSaved} onClose={() => setSettings(null)} />}
   </>
 }
 

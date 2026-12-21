@@ -12,7 +12,9 @@ Every station request includes `X-Station-ID: EI-A-001` and `Authorization: Bear
 | POST | `/station/check-in` | None | `{station_id,branch_code,timezone,last_seen_at,job,cancellation}` with at most one of `job` and `cancellation` populated |
 | POST | `/station/jobs/{job_id}/acknowledge` | None | `{job}` with current job object |
 | POST | `/station/jobs/{job_id}/acknowledge-cancellation` | None | `{job}` after the station has returned to idle |
+| POST | `/station/jobs/{job_id}/check-pledge-packet` | JSON with the verified string `packet_id` | `{"available":true}` |
 | POST | `/station/jobs/{job_id}/result` | Multipart manifest and files | `{job,duplicate}` with completed job and replay indicator |
+| POST | `/station/jobs/{job_id}/video-result` | Multipart video update manifest, recordings and PDF | `{job_id,accepted:true,report_revision}` |
 
 Example check-in:
 
@@ -140,7 +142,9 @@ Successful submission returns HTTP 200:
 
 A pledge is a separate job with `operation: "pledge"` and its own `job_id`. It references the same Loan ID as the completed jewellery job. Acknowledge it before capture. On the machine, select the existing session and capture the packet in **Pledge tare**. The local station API is `POST /api/tare-captures` with `{"mode":"pledge","session_ref":123}`, where `session_ref` is the station's numeric reference for that Loan ID.
 
-Send the result to the same `POST /station/jobs/{job_id}/result` endpoint using the **pledge job ID**. Supply one `manifest` text field and the JPEG/PNG file named by `photo`. Set `confirmed` to true only once the operator has confirmed the capture. The station scanner must report `MATCH`; the LOS rejects other results and leaves the job acknowledged and the loan in Draft.
+After recognizing the packet identifier, send `packet_id` to `POST /station/jobs/{job_id}/check-pledge-packet` before showing the confirmation control. LOS checks active loans across all stations and branches. Both this check and the final result upload return HTTP 409 with `detail.code` set to `packet_in_use` if another active loan holds the packet. LOS checks again at upload to handle competing pledges. The loan stays Draft and the same job stays acknowledged. Discard any provisional confirmation and pending upload for the rejected capture, and immediately reopen capture on the same job. Trigger one fresh scan on continuous-reading scales. On ACZET, prompt for a fresh scale-button reading. If the same packet is still present, prompt the operator to replace it and capture again. The packet becomes available for a new pledge after the last active loan using it closes.
+
+Send the result to the same `POST /station/jobs/{job_id}/result` endpoint using the **pledge job ID**. Supply one `manifest` text field and the JPEG/PNG file named by `photo`. Set `confirmed` to true only once the operator has confirmed the capture.
 
 ```json
 {
@@ -157,7 +161,9 @@ Send the result to the same `POST /station/jobs/{job_id}/result` endpoint using 
 }
 ```
 
-Map `packet_id` to the station's verified packet number, `barcode` to `result.packet.barcode`, `printed_packet_number` to `result.packet.printed_packet_number` and `verification_result` to `result.packet.status`. All three identifiers are required strings, up to 160 characters, so leading zeros are preserved. `verification_message` is optional and may contain the station's displayed verification text (up to 500 characters). Send the measured `weight_g` and the original, timezone-aware `captured_at` from the verified tare. Use that same capture time for confirmation and upload retries. The photo limit is 12 MiB and 24 million pixels.
+Send the recognized identifier as `packet_id` and supply the readings in their corresponding fields. Use `OCR_ONLY` for `printed_packet_number` alone, `BARCODE_ONLY` for `barcode` alone, or `QR_ONLY` for `qr_code` alone. Use `MATCH` when two or more readings agree. Each reading must equal `packet_id`. Omit missing readings or send them as `null` or empty strings. Identifiers are strings of up to 160 characters and retain leading zeros. LOS rejects missing or conflicting evidence with HTTP 422 and leaves the job acknowledged and the loan in Draft.
+
+`verification_message` is optional and may contain the station's displayed verification text (up to 500 characters). Send the measured `weight_g` and the original, timezone-aware `captured_at` from the verified tare. Use that same capture time for confirmation and upload retries. The photo limit is 12 MiB and 24 million pixels.
 
 Attach the updated full station report for this loan after pledge tare as the PDF part named by `station_pdf`. The PDF field name must differ from the photo field name. The PDF limit is 32 MiB. LOS also accepts photo-only uploads from older station clients.
 
@@ -200,7 +206,7 @@ LOS assigns a separate `release` job to the station that recorded the verified p
 }
 ```
 
-Resolve the original local session by the string `loan_id`. Use its numeric `session_ref` to invoke the machine's release capture with `POST /api/tare-captures` and `{"mode":"release","session_ref":123}`. Compare the station's observed packet to `expected_packet_number` and require the station verifier to report `MATCH`. Present the observed identifiers, weight and image for operator confirmation. Use the fresh release capture and its observed values in the upload.
+Resolve the original local session by the string `loan_id`. Use its numeric `session_ref` to invoke the machine's release capture with `POST /api/tare-captures` and `{"mode":"release","session_ref":123}`. Apply the same recognition rules as for pledge and compare the recognized `packet_id` to `expected_packet_number`. Present the observed identifiers, weight and image for operator confirmation. Use the fresh release capture and its observed values in the upload.
 
 ```json
 {
@@ -226,7 +232,7 @@ curl --fail-with-body "$LOS_BASE/station/jobs/$RELEASE_JOB_ID/result" \
   -F "station_report=@release-station.pdf;type=application/pdf"
 ```
 
-Use the pledge field mappings and limits for release. The three identifiers are strings and are trimmed of surrounding whitespace. The case-sensitive comparison of submitted `packet_id` to the stored pledge preserves leading zeros. LOS requires the boolean `true`, literal `MATCH`, a finite weight from 0 to 1,000,000 grams, a timezone-aware capture timestamp and one readable JPEG or PNG file. The photo is limited to 12 MiB and 24 million pixels. `verification_message` is optional. LOS retains the weight for review. Weight comparison and tolerance are pending agreement on the physical tare procedure.
+Use the pledge field mappings and limits for release. LOS trims surrounding whitespace from identifiers. The case-sensitive comparison of submitted `packet_id` to the stored pledge preserves leading zeros. LOS requires the boolean `true` for confirmation, a finite weight from 0 to 1,000,000 grams, a timezone-aware capture timestamp and one readable JPEG or PNG file. The photo is limited to 12 MiB and 24 million pixels. `verification_message` is optional. LOS retains the weight for review. Weight comparison and tolerance are pending agreement on the physical tare procedure.
 
 Attach the updated full station report for this loan after release tare using the same `station_pdf` format as pledge.
 
@@ -257,7 +263,8 @@ Release errors use a JSON `detail` field, for example:
 | HTTP | `detail` | Recovery |
 | --- | --- | --- |
 | 409 | `Acknowledge the job before submitting results.` | Acknowledge the same job ID. |
-| 422 | `Confirm a release tare with a verified barcode and printed packet match.` | Capture a verified packet and obtain operator confirmation on the same job. |
+| 422 | `Confirm the release tare before uploading it.` | Obtain operator confirmation on the same job. |
+| 422 | `Supply at least one recognized identifier. All readings must agree with the packet number.` | Capture the packet again and verify the observed identifiers. |
 | 422 | `Release packet number does not match the original pledge packet number.` | Check the physical packet against the original pledge, then capture again on the same job. |
 | 422 | `Supply exactly one distinct file for every manifest reference.` | Send one file part for each distinct file name referenced in the manifest. Invalid fields and invalid media also return 422 with details. |
 | 409 | `This job already has a different completed submission.` | Reconcile with LOS. The accepted evidence and completion timestamp are retained. |
@@ -283,10 +290,10 @@ The web UI uses a private same-origin session cookie. Android can post `{"userna
 | POST | `/loans/{loan_id}/jobs/{job_id}/cancel` | Empty body. Cancels a queued or acknowledged jewellery, pledge or release request. Returns `{job,reused}`. Completed requests return 409. Each repeat targets the same ID, even if a replacement exists. |
 | POST | `/loans/{loan_id}/jobs/{job_id}/confirm-station-idle` | JSON body `{"confirmed":true}` after physically verifying the station has exited the cancelled capture and is idle. Records the staff confirmation, releases the station, and returns `{job}`. |
 | POST | `/loans/{loan_id}/close` | JSON body `{"confirmed":true}` after explicit staff confirmation. Requires an Active loan with a completed, verified release result. Returns HTTP 200 as shown below. |
-| GET | `/loans/{loan_id}/report.pdf` | Branch-authorized report with a fresh LOS summary followed by one station PDF. LOS uses the release PDF if available, then the pledge PDF, then the original jewellery PDF. Responses use `Cache-Control: private, no-store`. Add `?download=true` for an attachment. Each uploaded PDF is available at its result's `station_pdf_url`. |
+| GET | `/loans/{loan_id}/report.pdf` | Branch-authorized report with a fresh LOS summary followed by the highest-stage station PDF and one link to the current cumulative video when available. Responses use `Cache-Control: private, no-store`. Add `?download=true` for an attachment. Original result PDFs remain available at their result's `station_pdf_url`. The selected report is available at `station_report.station_pdf_url`. |
 | GET | `/media/{media_id}` | Private bytes for the authorized branch. The station PDF is served as a download. |
 
-Result records replace each submitted `photo` key with `photo_url` and `station_pdf` with `station_pdf_url`. Media URLs include the `/api/v1` prefix and require the staff session. Render capture timestamps in the loan's `timezone`. OpenAPI is available at `/docs`.
+Result records expose each submitted photo as `photo_url` and retain its multipart name as `photo_field` on new captures. The original `station_pdf` is exposed as `station_pdf_url`. Loan details return `station_report` for the selected PDF and `loan_video` for the current cumulative recording. Legacy per-capture recordings are still exposed as `video` metadata on their original captures. Media and video URLs require the staff session. Render capture timestamps in the loan's `timezone`. OpenAPI is available at `/docs`.
 
 ```bash
 curl --fail-with-body -X POST "$LOS_BASE/loans/$LOAN_ID/capture-release-tare" \
@@ -326,3 +333,58 @@ Repeat a confirmed close request to recover after an ambiguous response. HTTP 20
 Inspection adds separate station-authenticated diagnostics and branch-scoped staff history. See the [Inspection API and deployment guide](inspection.md) for payloads, health states, sample replay, service records and the operator preflight.
 
 Staff can send `{"station_id":"EI-A-002"}` to `POST /loans/{loan_id}/capture-jewellery` to choose an enabled station in the loan's branch. The API requires the selection when the branch has multiple enabled stations. A request without a body still works for a branch with one enabled station. A retry for the same station reuses the job. A different selection after assignment returns HTTP 409. Pledge uses the original jewellery station. Release uses the original verified pledge station.
+
+## Cumulative loan video uploads
+
+The station uploads photos, weights and the initial PDF to `/station/jobs/{job_id}/result` as soon as confirmation is complete. Jewellery, pledge, release and loan closure can proceed while video compression or delivery is pending. The station submits cumulative video and the revised PDF to `/station/jobs/{job_id}/video-result` with the same credentials and a completed job that belongs to that station.
+
+Send the `manifest` as JSON text, `loan_video` as `loan_video.webm` with MIME type `video/webm`, and `station_report` as `application/pdf`. The video must contain AV1 and be smaller than 200,000 bytes. The PDF may be up to 32 MiB.
+
+```json
+{
+  "job_id": "f23f0b07-0ec8-4d55-8d52-d952fb05f53c",
+  "video_scope": "loan",
+  "report_revision": 2,
+  "report_stage": "pledge",
+  "station_pdf": "station_report",
+  "videos": [
+    {"video": "loan_video", "format": "webm", "scope": "loan", "capture_ids": ["capture_first", "tare_pledge_second"]}
+  ],
+  "report_video_refs": [
+    {"job_id": "f23f0b07-0ec8-4d55-8d52-d952fb05f53c", "video": "loan_video"}
+  ]
+}
+```
+
+`capture_ids` records the station's chronological capture order and may include retained attempts without a photo accepted by LOS. LOS resolves the loan from the authenticated job. The video and PDF commit together. Revisions are local to each job, starting at 2 for follow-up uploads. Identical retries return the same HTTP 200 acknowledgement. Different content for an accepted job and revision receives HTTP 409. LOS stores delayed cumulative revisions and ranks the current video by report stage, then capture coverage within the stage.
+
+Staff can open `/reports/station-jobs/{job_id}/videos/loan_video` for authenticated playback, add `?media=true` for the WebM bytes, or add `?download=true` to download the file. The merged LOS PDF uses the latest stage's report pages and keeps its best available cumulative video link as later stages finish.
+
+## Legacy per-capture uploads
+
+The same follow-up endpoint accepts the older multipart manifest with one video part for each entry and the updated PDF referenced by `station_pdf`.
+
+```json
+{
+  "job_id": "f23f0b07-0ec8-4d55-8d52-d952fb05f53c",
+  "report_revision": 2,
+  "report_stage": "jewellery",
+  "station_pdf": "station_report",
+  "videos": [
+    {"capture_id": "20261221_105500_a1b2c3d4", "photo": "item_1", "video": "item_1_video", "format": "webm"}
+  ],
+  "report_video_refs": [
+    {"job_id": "f23f0b07-0ec8-4d55-8d52-d952fb05f53c", "video": "item_1_video"}
+  ]
+}
+```
+
+Match the original photo field by appending `_video`. The machine sends `item_N`, `group_N`, `pledge_photo` and `release_photo`. Upload up to 100 recordings in one batch. New WebM recordings must use AV1 and be smaller than 200,000 bytes. Legacy AVI recordings must be smaller than 500,000 bytes and may omit `format`. The existing 32 MiB station PDF and 256 MiB multipart limits apply.
+
+The original PDF is revision 1. Submit increasing revision numbers for each job using the legacy format. The report stage is `jewellery`, `pledge` or `release` and may include a later completed operation of the same loan. List all delivered video references represented in the updated PDF, including references to other jobs of that loan. All clips and the PDF commit together. Conflicting content or stale, previously unaccepted legacy revisions receive HTTP 409.
+
+A successful response is HTTP 200 with `{"job_id":"f23f0b07-0ec8-4d55-8d52-d952fb05f53c","accepted":true,"report_revision":2}`.
+
+For both upload formats, invalid references or files receive HTTP 422, excessive file sizes receive HTTP 413, invalid credentials receive HTTP 401 and jobs assigned to a different station receive HTTP 404.
+
+Staff playback links use `/reports/station-jobs/{job_id}/videos/{video_field}` on the LOS origin. Add `?media=true` for the authenticated video bytes or `?download=true` to download the recording. WebM uses native browser playback. AVI can be downloaded for playback in a compatible player. All routes enforce the same loan branch permissions as photos and PDFs.

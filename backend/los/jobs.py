@@ -4,13 +4,14 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
 from psycopg.types.json import Jsonb
 from starlette.concurrency import run_in_threadpool
 
 from .auth import station
 from .db import database
 from .media import media_hash, save_media
+from .report_revisions import initial_report
 
 router = APIRouter(prefix="/station", tags=["Station"])
 JEWELLERY = "capture_jewellery"
@@ -28,6 +29,10 @@ JOB_FIELDS = f"""
 FILE_KEY = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")]
 WEIGHT = Annotated[float, Field(strict=True, ge=0, le=1_000_000, allow_inf_nan=False)]
 CAPTURE_TIME = Annotated[AwareDatetime, Field(strict=True)]
+PACKET_IN_USE = {
+    "code": "packet_in_use",
+    "message": "This packet belongs to another active loan. Replace it and recapture the pledge tare.",
+}
 
 
 class Item(BaseModel):
@@ -57,7 +62,7 @@ class JewellerySubmission(BaseModel):
 PACKET_VALUE = Annotated[str, StringConstraints(min_length=1, max_length=160)]
 
 
-class PledgeSubmission(BaseModel):
+class TareSubmission(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     confirmed: Annotated[bool, Field(strict=True)]
     verification_result: PACKET_VALUE
@@ -65,10 +70,39 @@ class PledgeSubmission(BaseModel):
     weight_g: WEIGHT
     captured_at: CAPTURE_TIME
     packet_id: PACKET_VALUE
-    barcode: PACKET_VALUE
-    printed_packet_number: PACKET_VALUE
+    barcode: PACKET_VALUE | None = None
+    printed_packet_number: PACKET_VALUE | None = None
+    qr_code: PACKET_VALUE | None = None
     photo: FILE_KEY
     station_pdf: FILE_KEY | None = None
+
+    @field_validator("barcode", "printed_packet_number", "qr_code", mode="before")
+    @classmethod
+    def empty_reading_is_missing(cls, value):
+        return None if isinstance(value, str) and not value.strip() else value
+
+
+class PacketCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    packet_id: PACKET_VALUE
+
+
+def check_pledge_packet(conn, loan_id, packet_id, *, claim=False):
+    if "\x00" in packet_id:
+        raise HTTPException(422, "Pledge packet numbers cannot contain null characters.")
+    if claim:
+        # The next query sees any pledge committed while waiting for this packet lock.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"pledge-packet:{packet_id}",))
+    if conn.execute("""
+        SELECT 1
+        FROM pledge_results r
+        JOIN station_jobs j ON j.id = r.job_id
+        JOIN loans l ON l.id = j.loan_id
+        WHERE l.status = 'active' AND l.id <> %s AND j.status = 'completed'
+          AND r.manifest->>'packet_id' = %s
+        LIMIT 1
+    """, (loan_id, packet_id)).fetchone():
+        raise HTTPException(409, PACKET_IN_USE)
 
 
 def original_pledge(conn, loan_id):
@@ -143,7 +177,7 @@ def station_job(conn, station_id, job_id):
 
 
 def lock_station(conn, station_id):
-    return conn.execute("SELECT enabled FROM stations WHERE id = %s FOR UPDATE", (station_id,)).fetchone()
+    return conn.execute("SELECT enabled, branch_code FROM stations WHERE id = %s FOR UPDATE", (station_id,)).fetchone()
 
 
 def event(conn, job_id, status, *, staff_id=None, station_id=None):
@@ -184,13 +218,13 @@ def check_in(machine=Depends(station), conn=Depends(database)):
     row = conn.execute(
         """UPDATE stations SET last_seen_at = now() FROM branches
            WHERE stations.id = %s AND branches.code = stations.branch_code
-           RETURNING last_seen_at, timezone""", (machine["id"],)
+           RETURNING last_seen_at, stations.branch_code, timezone""", (machine["id"],)
     ).fetchone()
     assignment = with_release_packet(conn, station_assignment(conn, machine["id"]))
     cancellation = assignment if assignment and assignment["reset_pending"] else None
     conn.commit()
     return {
-        "station_id": machine["id"], "branch_code": machine["branch_code"],
+        "station_id": machine["id"], "branch_code": row["branch_code"],
         "timezone": row["timezone"], "last_seen_at": row["last_seen_at"],
         "job": None if cancellation else assignment, "cancellation": cancellation,
     }
@@ -232,6 +266,17 @@ def acknowledge_cancellation(job_id: UUID, machine=Depends(station), conn=Depend
     return record_station_reset(conn, station_job(conn, machine["id"], job_id))
 
 
+@router.post("/jobs/{job_id}/check-pledge-packet")
+def check_packet(job_id: UUID, payload: PacketCheck, machine=Depends(station), conn=Depends(database)):
+    job = station_job(conn, machine["id"], job_id)
+    if job["status"] == "cancelled":
+        raise HTTPException(410, "This job was cancelled.")
+    if job["operation"] != PLEDGE or job["status"] != "acknowledged":
+        raise HTTPException(409, "Packet checks require an acknowledged pledge job.")
+    check_pledge_packet(conn, job["loan_id"], payload.packet_id)
+    return {"available": True}
+
+
 def parse_manifest(model, raw):
     try:
         return model.model_validate_json(raw)
@@ -257,27 +302,31 @@ def jewellery_manifest(job, raw):
     return submission.model_dump(mode="json"), photos
 
 
-def pledge_manifest(raw):
-    submission = parse_manifest(PledgeSubmission, raw)
-    if not submission.confirmed or submission.verification_result != "MATCH":
-        raise HTTPException(422, "Confirm a pledge tare with a verified barcode and printed packet match.")
-    return tare_files(submission, "pledge_photo")
-
-
-def release_manifest(raw):
-    submission = parse_manifest(PledgeSubmission, raw)
-    if not submission.confirmed or submission.verification_result != "MATCH":
-        raise HTTPException(422, "Confirm a release tare with a verified barcode and printed packet match.")
-    packet_fields = (submission.packet_id, submission.barcode, submission.printed_packet_number,
-                     submission.verification_message or "")
+def tare_manifest(operation, raw):
+    submission = parse_manifest(TareSubmission, raw)
+    if not submission.confirmed:
+        raise HTTPException(422, f"Confirm the {operation} tare before uploading it.")
+    readings = {
+        status: value for status, value in (
+            ("BARCODE_ONLY", submission.barcode),
+            ("OCR_ONLY", submission.printed_packet_number),
+            ("QR_ONLY", submission.qr_code),
+        ) if value is not None
+    }
+    packet_fields = (submission.packet_id, submission.verification_message or "", *readings.values())
     if any("\x00" in value for value in packet_fields):
-        raise HTTPException(422, "Release packet fields cannot contain null characters.")
-    return tare_files(submission, "release_photo")
+        raise HTTPException(422, f"{operation.title()} packet fields cannot contain null characters.")
+    if not readings or any(value != submission.packet_id for value in readings.values()):
+        raise HTTPException(422, "Supply at least one recognized identifier. All readings must agree with the packet number.")
+    expected_status = "MATCH" if len(readings) > 1 else next(iter(readings))
+    if submission.verification_result != expected_status:
+        raise HTTPException(422, "Verification result does not agree with the supplied packet readings.")
 
-
-def tare_files(submission, photo_kind):
     manifest = submission.model_dump(mode="json")
-    files = {submission.photo: photo_kind}
+    if submission.qr_code is None:
+        # Preserve the submission digest for replays from existing stations.
+        manifest.pop("qr_code")
+    files = {submission.photo: f"{operation}_photo"}
     if submission.station_pdf is None:
         # Keep the original digest for replays of photo-only tare submissions.
         manifest.pop("station_pdf")
@@ -317,10 +366,8 @@ def record_submission(conn, machine, job_id, form):
     raw = fields.pop("manifest", "")
     if operation == JEWELLERY:
         manifest, files = jewellery_manifest(job, raw)
-    elif operation == PLEDGE:
-        manifest, files = pledge_manifest(raw)
     else:
-        manifest, files = release_manifest(raw)
+        manifest, files = tare_manifest(operation, raw)
     if fields.keys() != files.keys():
         raise HTTPException(422, "Supply exactly one distinct file for every manifest reference.")
     hashes = {key: media_hash(fields[key], kind) for key, kind in files.items()}
@@ -334,7 +381,9 @@ def record_submission(conn, machine, job_id, form):
         conn.commit()
         return {"job": job, "duplicate": True}
 
-    if operation == RELEASE:
+    if operation == PLEDGE:
+        check_pledge_packet(conn, job["loan_id"], manifest["packet_id"], claim=True)
+    elif operation == RELEASE:
         if manifest["packet_id"] != job["expected_packet_number"]:
             raise HTTPException(422, "Release packet number does not match the original pledge packet number.")
         loan = conn.execute("SELECT status FROM loans WHERE id = %s", (job["loan_id"],)).fetchone()
@@ -347,12 +396,16 @@ def record_submission(conn, machine, job_id, form):
     }
     if operation == JEWELLERY:
         for record in manifest["items"] + manifest["group_photos"]:
-            record["photo_url"] = urls[record.pop("photo")]
+            record["photo_field"] = record.pop("photo")
+            record["photo_url"] = urls[record["photo_field"]]
     else:
-        manifest["photo_url"] = urls[manifest.pop("photo")]
+        manifest["photo_field"] = manifest.pop("photo")
+        manifest["photo_url"] = urls[manifest["photo_field"]]
     if "station_pdf" in manifest:
         manifest["station_pdf_url"] = urls[manifest.pop("station_pdf")]
     conn.execute(f"INSERT INTO {table} VALUES (%s, %s, %s)", (job_id, fingerprint, Jsonb(manifest)))
+    if "station_pdf_url" in manifest:
+        initial_report(conn, job, manifest["station_pdf_url"], fingerprint)
     if operation == PLEDGE:
         activate_pledged_loan(conn, int(job["loan_id"]))
     timestamps = conn.execute("""

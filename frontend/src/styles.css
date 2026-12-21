@@ -246,6 +246,15 @@ tr:hover td { background: #fbfcff; }
 .admin-wide { grid-column: 1 / -1; }
 .admin-download { padding: 1rem 1.25rem; border-top: 1px solid var(--line); }
 .admin-download p { margin: .4rem 0 .8rem; }
+.admin-download > .button { margin-top: .75rem; }
+.machine-dialog { width: min(38rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); margin: auto; padding: 0; overflow: auto; }
+.machine-dialog::backdrop { background: rgb(17 26 38 / 55%); }
+.machine-dialog-body { padding: 1rem 1.25rem; }
+.machine-dialog-body > p:first-child { margin-top: 0; }
+.machine-dialog-body .fields { display: grid; padding: 0; gap: 1rem; justify-items: stretch; }
+.machine-dialog-body .fields p { margin: 0; }
+.machine-dialog-body .fields > button { justify-self: start; }
+.pairing-preview { overflow: auto; padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; }
 .admin-source { padding: 0 1.25rem; }
 .register-filters { display: flex; flex-wrap: wrap; padding: 0 1.25rem 1rem; }
 .register-filters label { max-width: min(100%, 26rem); min-width: 0; }

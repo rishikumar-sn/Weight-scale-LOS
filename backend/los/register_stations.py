@@ -6,25 +6,15 @@ import re
 import secrets
 import shutil
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from .auth import digest
 from .db import connect
-
-
-def pairing_url(url):
-    url = url.rstrip("/")
-    endpoint = urlsplit(url)
-    if (endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.username
-            or endpoint.password or endpoint.query or endpoint.fragment
-            or endpoint.path not in {"", "/api/v1"} or any(char.isspace() for char in url)
-            or endpoint.port == 0):
-        raise ValueError("Enter the LOS server URL used by the devices.")
-    return url
+from .pairing import cipher, pairing_url
 
 
 def register(csv_path, url, output):
     url = pairing_url(url)
+    encryption = cipher()
     with csv_path.open(encoding="utf-8-sig", newline="") as source:
         reader = csv.DictReader(source)
         if reader.fieldnames != ["station_id", "branch_code", "name"]:
@@ -54,9 +44,9 @@ def register(csv_path, url, output):
                     raise ValueError(f"Unknown branch {branch} for {station_id}.")
                 token = secrets.token_urlsafe(32)
                 inserted = conn.execute("""
-                    INSERT INTO stations (id, branch_code, name, credential_hash)
-                    VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING id
-                """, (station_id, branch, name, digest(token))).fetchone()
+                    INSERT INTO stations (id, branch_code, name, credential_hash, pairing_url, pairing_token)
+                    VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING id
+                """, (station_id, branch, name, digest(token), url, encryption.encrypt(token.encode()))).fetchone()
                 if inserted is None:
                     raise ValueError(f"Station {station_id} already exists. Omit it from the CSV.")
                 profile = {

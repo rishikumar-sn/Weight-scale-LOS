@@ -176,10 +176,6 @@ def station_job(conn, station_id, job_id):
     return with_release_packet(conn, job)
 
 
-def lock_station(conn, station_id):
-    return conn.execute("SELECT enabled, branch_code FROM stations WHERE id = %s FOR UPDATE", (station_id,)).fetchone()
-
-
 def event(conn, job_id, status, *, staff_id=None, station_id=None):
     conn.execute("INSERT INTO job_events (job_id, status, staff_id, station_id) VALUES (%s,%s,%s,%s)",
                  (job_id, status, staff_id, station_id))

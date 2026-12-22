@@ -1,0 +1,26 @@
+port: 7880
+bind_addresses:
+  - 127.0.0.1
+
+rtc:
+  node_ip: REPLACE_WITH_SERVER_TAILNET_IPV4
+  use_external_ip: false
+  tcp_port: 7881
+  udp_port: 7882
+
+room:
+  auto_create: false
+  empty_timeout: 60
+  departure_timeout: 45
+
+turn:
+  enabled: true
+  udp_port: 3478
+  bind_addresses:
+    - REPLACE_WITH_SERVER_TAILNET_IPV4
+  # Limit relay permissions to the media server's own addresses.
+  allow_restricted_peer_cidrs:
+    - REPLACE_WITH_SERVER_TAILNET_IPV4/32
+
+keys:
+  REPLACE_WITH_API_KEY: REPLACE_WITH_RANDOM_SECRET_AT_LEAST_32_BYTES

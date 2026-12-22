@@ -9,10 +9,11 @@ from .auth import branch_admin, staff
 from .db import database
 from .jobs import (
     JEWELLERY, PLEDGE, RELEASE, RESET_PENDING, STATION_OCCUPIED, cancel_loan_job,
-    event, job_for_loan, loan_job_details, loan_job_for_update, lock_station, original_pledge,
+    event, job_for_loan, loan_job_details, loan_job_for_update, original_pledge,
     record_station_reset, station_assignment,
 )
 from .loan_report import render_loan_report
+from .machine_operations import call_in_progress, lock_station
 from .media import save_media
 from .report_images import report_preview
 from .report_revisions import latest_report
@@ -343,6 +344,8 @@ def start_job(conn, actor, loan_id, operation, selected_station=None):
         raise HTTPException(409, message)
     if station["branch_code"] != loan["branch_code"]:
         raise HTTPException(409, "This capture station belongs to another branch.")
+    if call_in_progress(conn, station_id):
+        raise HTTPException(409, "The station is reserved for a video call or awaiting call cleanup.")
     busy = station_assignment(conn, station_id)
     if busy:
         if busy["reset_pending"]:

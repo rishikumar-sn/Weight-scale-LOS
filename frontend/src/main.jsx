@@ -1,13 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  ArrowDownToLine, ArrowLeft, ArrowRight, Building2, Camera, Check, ChevronRight, CircleAlert,
+  Video, ArrowDownToLine, ArrowLeft, ArrowRight, Building2, Camera, Check, ChevronRight, CircleAlert,
   ClipboardCheck, ClipboardList, FileText, Gem, ImagePlus, LogOut, Plus, Radio, Search, X,
 } from 'lucide-react'
 import { BranchDirectory, BranchOptions, MachineEnrollment, MachineSettings } from './Administration.jsx'
 import { Inspection, InspectionDetail } from './Inspection.jsx'
+import { CallBell, CallDirectory, CallOverlays, useCalls } from './LiveCalling.jsx'
 import logo from './embsys_logo.svg'
 import './styles.css'
+
+const CallMedia = lazy(() => import('./CallMedia.jsx'))
 
 const labels = {
   draft: 'Draft', active: 'Active', closed: 'Closed', queued: 'Queued',
@@ -30,7 +33,7 @@ async function api(path, options) {
   if (response.status === 204) return null
   const data = await response.json()
   if (!response.ok) {
-    const detail = Array.isArray(data.detail) ? data.detail.map(error => error.msg).join('. ') : data.detail
+    const detail = Array.isArray(data.detail) ? data.detail.map(error => error.msg).join('. ') : data.detail?.message || data.detail
     throw new ApiError(response.status, detail || 'The request could not be completed.')
   }
   return data
@@ -682,7 +685,10 @@ function Workspace({ user, onSignOut }) {
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
   const isSuperAdmin = user.role === 'super_admin'
-  const navigation = isSuperAdmin ? adminNavigation : branchNavigation
+  const callManager = useCalls(api, resetSession)
+  const navigation = [...(isSuperAdmin ? adminNavigation : branchNavigation)]
+  if (callManager.enabled) navigation.push(['calls', Video, 'Live Video Calling'])
+  const isCallHistory = route === 'call-history' && callManager.enabled
   useEffect(() => {
     const listener = () => { setRoute(readRoute()); window.scrollTo(0, 0) }
     window.addEventListener('hashchange', listener)
@@ -715,7 +721,7 @@ function Workspace({ user, onSignOut }) {
   const detailRoute = match && (match[1] === 'loan' || !isSuperAdmin) ? match : null
   const inspectionRoute = isSuperAdmin && /^inspection\/([^/]+)$/.exec(route)
   const inspectionProps = { api, onError: resetSession, Header, Notice, Badge, date, elapsedTime }
-  const selected = inspectionRoute ? 'inspection' : detailRoute ? (detailRoute[1] === 'closure' ? 'closure' : 'register') : route
+  const selected = inspectionRoute ? 'inspection' : detailRoute ? (detailRoute[1] === 'closure' ? 'closure' : 'register') : isCallHistory ? 'calls' : route
   const current = navigation.find(([key]) => key === selected)?.[2] || 'Loan register'
   const userInitials = user.name.split(/\s+/).slice(0, 2).map(word => word[0]).join('')
   const openLoan = id => { window.location.hash = 'loan/' + id }
@@ -730,9 +736,11 @@ function Workspace({ user, onSignOut }) {
     <div className="app-body">
       <div className="topbar"><span>{current}</span><div className="topbar-branch">
         {isSuperAdmin && <span className="topbar-code">All branches</span>}
-        {!isSuperAdmin && branches?.length === 1 && <><span className="topbar-branch-name">{branches[0].name}</span><span className="topbar-code">{branches[0].code}</span></>}</div></div>
+        {!isSuperAdmin && branches?.length === 1 && <><span className="topbar-branch-name">{branches[0].name}</span><span className="topbar-code">{branches[0].code}</span></>}<CallBell manager={callManager} /></div></div>
       <main className="content">
         <Notice>{error}</Notice>
+        {selected === 'calls' && callManager.enabled && <CallDirectory key={route} manager={callManager}
+          history={isCallHistory} api={api} branches={branches || []} />}
         {selected === 'new' && !isSuperAdmin && (branches ? <NewLoan branches={branches} openLoan={openLoan} onError={resetSession} /> : <p>Loading branches…</p>)}
         {selected === 'stations' && (branches ? <Stations stations={stations} branches={branches} isSuperAdmin={isSuperAdmin}
           onSaved={() => setRefresh(value => value + 1)} /> : <p>Loading stations…</p>)}
@@ -743,11 +751,18 @@ function Workspace({ user, onSignOut }) {
         {detailRoute && <Detail key={route} id={detailRoute[2]} closureView={selected === 'closure'} stations={stations}
           onError={resetSession} readOnly={isSuperAdmin} />}
         {route === 'closure' && !isSuperAdmin && <Register key="closure" onError={resetSession} closure />}
-        {!detailRoute && !inspectionRoute && (route === 'register' || !navigation.some(([key]) => key === route)) &&
+        {!detailRoute && !inspectionRoute && !isCallHistory && (route === 'register' || !navigation.some(([key]) => key === route)) &&
           <Register key="register" onError={resetSession} readOnly={isSuperAdmin} branches={branches || []} />}
       </main>
     </div>
+    <CallOverlays manager={callManager} MediaScreen={WorkspaceCallMedia} />
   </div>
+}
+
+function WorkspaceCallMedia(props) {
+  return <Suspense fallback={<div className="initial" role="status">Opening call controls…</div>}>
+    <CallMedia {...props} api={api} />
+  </Suspense>
 }
 
 function App() {

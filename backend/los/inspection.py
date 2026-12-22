@@ -8,7 +8,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .auth import station, super_admin
 from .db import database
-from .jobs import STATION_OCCUPIED, lock_station, station_assignment
+from .jobs import STATION_OCCUPIED, station_assignment
+from .machine_operations import lock_station
 
 router = APIRouter(tags=["Inspection"])
 STALE_AFTER = timedelta(seconds=60)

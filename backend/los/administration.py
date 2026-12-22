@@ -10,7 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from .auth import SUPER_ADMIN_USERNAME, digest, password_hash, super_admin
 from .db import database
-from .jobs import JEWELLERY, PLEDGE, RELEASE, lock_station, station_assignment
+from .jobs import JEWELLERY, PLEDGE, RELEASE, station_assignment
+from .machine_operations import call_in_progress, lock_station
 from .pairing import cipher, pairing_url
 
 router = APIRouter(prefix="/admin", tags=["Super administration"], dependencies=[Depends(super_admin)])
@@ -176,6 +177,8 @@ def move_machine(station_id: str, payload: Enrollment, conn=Depends(database)):
         raise HTTPException(404, "Station not found.")
     branch = selected_branch(conn, payload.branch_code)
     if machine["branch_code"] != branch["code"]:
+        if call_in_progress(conn, station_id):
+            raise HTTPException(409, "The station is reserved for a video call or awaiting call cleanup.")
         if station_assignment(conn, station_id):
             raise HTTPException(409, "Finish or cancel the current capture and clear any station reset before moving it.")
         dependent_loan = conn.execute("""

@@ -127,3 +127,7 @@ The included station snapshots describe the local jewellery session, tare and pa
 ## Station inspection
 
 The **Inspection** tab shows station health across branches for the super administrator, dated fault and recovery events, and service records. The Jewellery Capture station has a local preview and idle preflight under the same registered station ID. See the [fleet registration and pairing guide](docs/station-rollout.md) and the [Inspection API and verification guide](docs/inspection.md).
+
+## Live video calling
+
+Live calling is off by default. See [deployment and rollback](docs/live-calling-deployment.md), the [call API](docs/live-calling-api.md), and the [Weight Scale machine handoff](docs/live-calling-machine-handoff.md).

@@ -11,11 +11,11 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
 
-from . import administration, auth, inspection, jobs, loans, station_videos
+from . import administration, auth, call_media, call_runtime, calls, inspection, jobs, loans, station_videos
 from .db import connect
 from .media import MAX_IMAGE_BYTES, MAX_RESULT_BYTES, MIB
 
-app = FastAPI(title="EMBSYS LOS", version="1.0.0")
+app = FastAPI(title="EMBSYS LOS", version="1.0.0", lifespan=call_runtime.lifespan)
 
 
 class RequestPolicy:
@@ -34,10 +34,20 @@ class RequestPolicy:
                 headers["X-Content-Type-Options"] = "nosniff"
                 headers["X-Frame-Options"] = "DENY"
                 headers["Referrer-Policy"] = "no-referrer"
-                headers["Permissions-Policy"] = "camera=(self), microphone=()"
+                media_sources = ""
+                if calls.enabled():
+                    socket_scheme = "wss" if scope["scheme"] == "https" else "ws"
+                    host = Headers(scope=scope).get("host", "")
+                    socket_source = f"{socket_scheme}://{host}" if host and all(
+                        char.isascii() and (char.isalnum() or char in ".:-[]") for char in host
+                    ) else ""
+                    media_sources = f"{socket_source} {call_media.endpoint()[1]}".strip()
+                microphone = "(self)" if calls.enabled() else "()"
+                headers["Permissions-Policy"] = f"camera=(self), microphone={microphone}"
                 headers["Content-Security-Policy"] = (
                     "default-src 'none'; script-src 'self'; style-src 'self'; "
-                    "img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; "
+                    "img-src 'self' blob:; media-src 'self' blob:; "
+                    f"connect-src 'self' {media_sources}; base-uri 'none'; "
                     "form-action 'self'; frame-ancestors 'none'"
                 ) if path not in {"/docs", "/redoc"} else "frame-ancestors 'none'"
                 if api or path.startswith("/reports/station-jobs/"):
@@ -85,7 +95,7 @@ def health():
     return {"status": "ok", "service": "EMBSYS LOS"}
 
 
-for router in (auth.router, loans.router, jobs.router, station_videos.router, inspection.router, administration.router):
+for router in (auth.router, loans.router, jobs.router, station_videos.router, inspection.router, administration.router, calls.router):
     app.include_router(router, prefix="/api/v1")
 
 

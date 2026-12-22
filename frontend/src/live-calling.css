@@ -1,0 +1,45 @@
+.call-bell { position: relative; }
+.call-unread { position: absolute; top: -.4rem; right: -.35rem; background: #a71f2b; color: #fff; border-radius: 1rem; min-width: 1rem; padding: .1rem .25rem; font-size: .68rem; text-align: center; }
+.call-notifications { position: absolute; right: 0; top: calc(100% + .7rem); z-index: 12; background: #fff; width: min(28rem, 85vw); max-height: 65vh; overflow: auto; padding: 1rem; box-shadow: 0 14px 35px #1b292940; }
+.call-section-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.call-notification { display: grid; gap: .35rem; padding: .8rem 0; border-bottom: 1px solid #dfe7e5; }
+.call-notification small, .call-table-scroll td small { display: block; color: #53635f; }
+.call-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .9rem; padding: 1rem; }
+.call-filters label, .call-audio-settings label { display: grid; gap: .35rem; }
+.call-table-scroll { overflow-x: auto; }
+.call-table-scroll td { vertical-align: top; }
+.call-table-scroll td small { margin-top: .24rem; }
+.call-pagination, .call-error { padding: .8rem 1rem; }
+.call-online { color: #18613e; }
+.call-badge { display: inline-block; border-radius: 1rem; padding: .25rem .65rem; background: #eef0f2; color: #3b4751; font-size: .78rem; font-weight: 650; white-space: nowrap; }
+.call-badge-available, .call-badge-completed { background: #e0f3e8; color: #18613e; }
+.call-badge-capture_reserved, .call-badge-capture_active, .call-badge-call_reserved, .call-badge-reconnecting, .call-badge-ringing, .call-badge-call_reconnecting, .call-badge-connecting { background: #fff0d1; color: #744600; }
+.call-badge-active, .call-badge-call_active { background: #dcecff; color: #174b86; }
+.call-badge-declined, .call-badge-failed { background: #ffe5e7; color: #931c2a; }
+.call-dialog { border: 1px solid #dfe7e5; border-radius: 1rem; padding: 1.6rem; width: min(30rem, 90vw); text-align: center; color: #142925; }
+.call-dialog::backdrop { background: #0a1918a8; }
+.call-dialog-icon { display: inline-grid; place-items: center; background: #e1f2ec; border-radius: 50%; color: #126451; width: 3rem; height: 3rem; }
+.call-dialog-actions { justify-content: center; margin-top: 1rem; }
+.call-accept { background: #12724e; color: white; }
+.call-ringing-icon { animation: call-ringing .85s alternate infinite; }
+@keyframes call-ringing { from { transform: rotate(-13deg); } to { transform: rotate(13deg); } }
+@media (prefers-reduced-motion: reduce) { .call-ringing-icon { animation: none; } }
+.call-media-dialog { border: 0; padding: 0; margin: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; }
+.call-screen { position: fixed; inset: 0; z-index: 30; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: #0c181c; color: #f3f8f7; overflow-y: auto; }
+.call-screen-header, .call-controls { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .7rem; padding: .85rem clamp(.65rem, 3vw, 2rem); background: #16272b; }
+.call-screen-header h1 { font-size: 1.25rem; margin: 0 0 .2rem; }
+.call-screen-header span { color: #c6d8d7; }
+.call-media-info { display: flex; align-items: center; flex-wrap: wrap; gap: .85rem; }
+.call-media-info time { font-variant-numeric: tabular-nums; }
+.call-testbed { position: relative; min-height: 13rem; display: grid; place-items: center; }
+.call-testbed video { width: 100%; height: 100%; min-height: 0; position: absolute; object-fit: contain; }
+.call-testbed audio { display: none; }
+.call-media-overlay { z-index: 1; text-align: center; }
+.call-controls { justify-content: center; }
+.call-media-error { padding: .65rem 1rem; background: #421e24; color: #fff5f5; }
+.call-audio-unlock { justify-self: center; margin: .5rem; }
+.call-audio-settings { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; padding: .85rem 1.25rem; background: #263b3e; }
+.call-audio-settings select { color: #142925; background: #fff; }
+.button.danger { color: #fff; background: #a92233; border-color: #a92233; }
+.button.danger:hover:not(:disabled) { background: #861526; }
+.call-notifications.card { overflow: auto; text-align: left; }

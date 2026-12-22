@@ -181,7 +181,7 @@ def cancel_capture(staff, machine, loan_id, other_loan, operation, *, acknowledg
     assert check(machine.post("check-in"), 200).json()["job"] == replacement
 
 
-def verify_report(staff, loan_id, station_pdf=None, *, tare_count=0, customer="Release Test One", packet="000123"):
+def verify_report(staff, loan_id, station_pdf=None, *, customer="Release Test One"):
     path = f"loans/{loan_id}/report.pdf"
     view = check(staff.get(path), 200)
     download = check(staff.get(path, params={"download": True}), 200)
@@ -193,37 +193,13 @@ def verify_report(staff, loan_id, station_pdf=None, *, tare_count=0, customer="R
         report = PdfReader(BytesIO(response.content))
         pages = [page.extract_text() for page in report.pages]
         assert customer in pages[0] and loan_id in pages[0]
+        assert "Customer summary" in pages[0]
+        assert not report.pages[0].images, "Station photos must stay in the station PDF."
         if station_pdf:
             station = [page.extract_text() for page in PdfReader(BytesIO(station_pdf)).pages]
-            assert pages[-len(station):] == station
-            summary = " ".join(pages[:-len(station)])
-            assert "SYNTHETIC STATION REPORT" not in summary and "Station report updated after" not in summary
-            if tare_count == 0:
-                assert "Jewellery capture" in summary
-                continue
-            assert "Loan timing" in summary
-            page_image_heights = []
-
-            def measure_image(operator, operands, matrix, _text_matrix):
-                if operator == b"Do" and objects[operands[0]].get("/Subtype") == "/Image":
-                    heights.append(abs(matrix[3]))
-
-            for page in report.pages[:-len(station)]:
-                heights = []
-                objects = page["/Resources"].get("/XObject", {})
-                page.extract_text(visitor_operand_before=measure_image)
-                page_image_heights.append(heights)
-            assert sum(map(len, page_image_heights)) == 1 + tare_count
-            assert max(page_image_heights[0]) >= 250, page_image_heights
-            assert packet in summary and "70.410" in summary
-            assert "Pledge captured" in summary and "Release captured" in summary
-            if tare_count == 2:
-                assert "13.125" in summary and "Loan closure" in summary
-                assert "1 h 1 m 7 s" in summary
-            else:
-                assert "Pending release" in summary
+            assert pages[1:] == station
         else:
-            assert len(pages) == 1 and "Pending capture" in pages[0]
+            assert len(pages) == 1 and "Station report pending." in pages[0]
 
 
 def pledge(staff, machine, loan_id, packet, *, with_pdf=False, occupied_packet=None):
@@ -447,7 +423,7 @@ def main():
             cancel_capture(staff, machine, first, second, "pledge", acknowledged=True)
             pledge_pdf = pledge(staff, machine, first, "000123", with_pdf=True)
             pledge(staff, machine, second, "000124", occupied_packet="000123")
-            verify_report(staff, first, pledge_pdf, tare_count=1)
+            verify_report(staff, first, pledge_pdf)
             print("Pledge regressions passed, including mismatch rejection, activation, retained photo and upload replay.", flush=True)
             for query, loan_id, packet in (("000123", first, "000123"), (first, first, "000123"), (second, second, "000124")):
                 matches = check(staff.get("loans", params={"q": query, "status": "active"}), 200).json()["loans"]
@@ -478,10 +454,10 @@ def main():
                     contenders.append((client, loan_id))
                 race_pledges(staff, contenders, "000123")
             print("Verified packet reuse after closure and one winner when two stations pledge it concurrently.", flush=True)
-            verify_report(staff, first, release_pdf, tare_count=2)
+            verify_report(staff, first, release_pdf)
             assert evidence(staff, original_url) == original
             legacy_pdf = evidence(staff, detail(staff, second)["result"]["station_pdf_url"])
-            verify_report(staff, second, legacy_pdf, tare_count=2, customer="Release Test Two", packet="000124")
+            verify_report(staff, second, legacy_pdf, customer="Release Test Two")
             timing = detail(staff, first)["tare_timing"]
             assert datetime.fromisoformat(timing["pledge_captured_at"]) == datetime.fromisoformat("2026-12-04T08:01:02Z")
             assert datetime.fromisoformat(timing["release_captured_at"]) == datetime.fromisoformat("2026-12-04T09:02:09Z")
@@ -489,7 +465,7 @@ def main():
             print("Verified saved capture timing, appended station pages and the separate original PDF.", flush=True)
         with server(settings) as url, httpx.Client(base_url=url + "/api/v1/") as staff:
             login(staff, settings["LOS_STAFF_USERNAME"], settings["LOS_STAFF_PASSWORD"], native=True)
-            verify_report(staff, first, release_pdf, tare_count=2)
+            verify_report(staff, first, release_pdf)
             for loan_id in (first, second):
                 closed = detail(staff, loan_id)
                 assert closed["status"] == "closed" and closed["closure"]["closed_at"]

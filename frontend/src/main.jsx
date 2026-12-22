@@ -478,6 +478,17 @@ function Evidence({ result, timezone }) {
   </section>
 }
 
+function LoanVideo({ video }) {
+  const [playbackError, setPlaybackError] = useState(false)
+  return <div className="loan-video">
+    <video aria-label="Loan capture video" controls playsInline preload="metadata"
+      src={video.media_url + '&revision=' + video.report_revision}
+      onError={() => setPlaybackError(true)} onLoadedMetadata={() => setPlaybackError(false)} />
+    <Notice>{playbackError && 'The recording could not be played in this browser. You can download it below.'}</Notice>
+    <a className="button secondary" href={video.download_url} download><ArrowDownToLine size={17} /> Download video</a>
+  </div>
+}
+
 function Detail({ id, stations, onError, closureView, readOnly }) {
   const [loan, setLoan] = useState(null)
   const [selectedStationId, setSelectedStationId] = useState(null)
@@ -562,8 +573,16 @@ function Detail({ id, stations, onError, closureView, readOnly }) {
           <a className="button secondary" href={reportUrl} target="_blank" rel="noreferrer"><FileText size={17} /> View LOS report</a>
           <a className="button secondary" href={reportUrl + '?download=true'} download><ArrowDownToLine size={17} /> Download LOS report</a>
           {loan.station_report && <a className="button secondary" href={loan.station_report.station_pdf_url} download><ArrowDownToLine size={17} /> Latest station PDF</a>}
-          {loan.loan_video && <a className="button secondary" href={loan.loan_video.url} target="_blank" rel="noreferrer">Watch loan capture video</a>}
         </div>
+      </section>
+      <section className="card" aria-labelledby="loan-video-heading">
+        <div className="card-toolbar">
+          <h2 id="loan-video-heading">Loan capture video</h2>
+          <div role="status"><Badge state={loan.loan_video ? 'ok' : 'waiting'}>
+            {loan.loan_video ? 'Video received' : 'Video pending'}
+          </Badge></div>
+        </div>
+        {loan.loan_video && <LoanVideo key={loan.loan_video.job_id + ':' + loan.loan_video.report_revision} video={loan.loan_video} />}
       </section>
       {loan.tare_timing?.pledge_captured_at && <LoanTiming timing={loan.tare_timing} timezone={loan.timezone} />}
       {!readOnly && canRequestJewellery && branchStations.length > 1 && <section className="card fields">

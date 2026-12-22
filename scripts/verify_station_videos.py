@@ -229,13 +229,20 @@ def assert_current_report(staff, loan_id, url, expected_job, captures, stage, ti
     response = check(staff.get(f"loans/{loan_id}/report.pdf"), 200)
     assert "no-store" in response.headers["cache-control"]
     report = PdfReader(BytesIO(response.content))
-    assert title in report.pages[-1].extract_text()
-    text = "\n".join(page.extract_text() for page in report.pages)
-    assert text.count("Watch loan capture video") == 1
-    assert "Capture recordings" not in text
-    links = [str(action["/URI"]) for page in report.pages for annotation in page.get("/Annots", [])
-             if (action := annotation.get_object().get("/A")) and action.get("/S") == "/URI"]
-    assert links == [url + video["url"]]
+    station_pdf = PdfReader(BytesIO(evidence(staff, loan["station_report"]["station_pdf_url"])))
+    station_text = [page.extract_text() for page in station_pdf.pages]
+    assert [page.extract_text() for page in report.pages[1:]] == station_text
+    assert title in station_text[-1]
+    assert "Watch loan capture video" in report.pages[0].extract_text()
+
+    def links(page):
+        return [str(action["/URI"]) for annotation in page.get("/Annots", [])
+                if (action := annotation.get_object().get("/A")) and action.get("/S") == "/URI"]
+
+    target = url + video["url"]
+    assert links(report.pages[0]) == [target]
+    for original_page, copied_page in zip(station_pdf.pages, report.pages[1:]):
+        assert links(copied_page) == [target for link in links(original_page) if link.endswith("/videos/loan_video")]
     return loan
 
 

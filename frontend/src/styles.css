@@ -129,6 +129,8 @@ tr:hover td { background: #fbfcff; }
 .loan-timing dd { margin: 0; font-weight: 650; }
 .summary .thumbnail-link { margin-left: auto; }
 .report-actions { padding: 0 19px 17px; }
+.loan-video { padding: 17px 19px; }
+.loan-video video { display: block; width: min(100%, 640px); max-height: 60vh; margin-bottom: 12px; border-radius: 8px; background: #132b4c; }
 .cancel-request { color: #883f31; }
 .capture-body { display: flex; align-items: center; gap: 12px; padding: 18px 19px; flex-wrap: wrap; }
 .capture-info { flex: 1; min-width: 155px; }

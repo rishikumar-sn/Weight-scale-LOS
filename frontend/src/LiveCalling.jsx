@@ -16,6 +16,8 @@ const label = {
   RECOVERY_REQUIRED: 'Awaiting machine cleanup',
 }
 const format = value => value ? new Date(value).toLocaleString() : '—'
+export const auditEvents = new EventTarget()
+
 export const callJSON = body => ({
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 })
@@ -51,6 +53,8 @@ function useCallSounds(incoming) {
 
 export function useCalls(api, onError) {
   const [enabled, setEnabled] = useState(false)
+  const [remoteAudit, setRemoteAudit] = useState(false)
+  const [weightHz, setWeightHz] = useState(5)
   const [call, setCall] = useState(null)
   const [machines, setMachines] = useState([])
   const [notifications, setNotifications] = useState({ items: [], unread: 0 })
@@ -86,7 +90,7 @@ export function useCalls(api, onError) {
 
   useEffect(() => {
     let live = true
-    api('/calls/config').then(result => { if (live) setEnabled(result.enabled) }).catch(onError)
+    api('/calls/config').then(result => { if (live) { setEnabled(result.enabled); setRemoteAudit(!!result.remote_audit_enabled); setWeightHz(result.weight_hz || 5) } }).catch(onError)
     return () => { live = false }
   }, [api, onError])
   useEffect(() => {
@@ -115,6 +119,8 @@ export function useCalls(api, onError) {
           loadMachines().catch(fail)
         } else if (message.type === 'notification.updated') {
           loadNotifications().catch(fail)
+        } else if (message.type.startsWith('audit.') || message.type.startsWith('call.message.') || message.type === 'call.weight.updated') {
+          auditEvents.dispatchEvent(new CustomEvent('update', { detail: message }))
         } else if (message.type.startsWith('call.')) {
           setRevision(value => value + 1)
           const next = message.payload.call
@@ -173,7 +179,7 @@ export function useCalls(api, onError) {
   const active = call && (mediaStates.includes(call.status) || call.status === 'ENDING') && (call.can_end || call.status === 'ENDING')
   const outgoing = call?.outgoing && ['RINGING', 'MISSED', 'DECLINED', 'CANCELLED', 'FAILED'].includes(call.status)
   const incoming = !active && !outgoing ? (call?.can_answer ? call : notifications.items.find(n => n.call.can_answer)?.call) : null
-  return { enabled, machines, notifications, call, incoming, outgoing, active, connection, revision, error, busy,
+  return { enabled, remoteAudit, weightHz, machines, notifications, call, incoming, outgoing, active, connection, revision, error, busy,
     fail, command, read, dismiss: () => { setCall(null); setError(''); loadNotifications().catch(fail) } }
 }
 

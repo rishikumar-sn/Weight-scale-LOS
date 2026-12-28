@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { ConnectionState, Room, RoomEvent, Track } from 'livekit-client'
-import { Maximize, Mic, MicOff, Minimize, PhoneOff, Settings, Volume2, VolumeX } from 'lucide-react'
+import { Camera, Maximize, Mic, MicOff, Minimize, PhoneOff, Settings, Volume2, VolumeX } from 'lucide-react'
 import { callJSON } from './LiveCalling.jsx'
+import { AuditPanel, WeightIndicator, useRemoteAudit } from './RemoteAudit.jsx'
 
 function tracks(room, call) {
   const station = 'station:' + call.station_id
@@ -17,6 +18,7 @@ export default function CallMedia({ call, manager, api }) {
   const dialog = useRef(null)
   const shell = useRef(null)
   const frame = useRef(null)
+  const testbed = useRef(null)
   const audioElement = useRef(null)
   const roomRef = useRef(null)
   const settings = useRef({ microphone: '', speaker: '', muted: false, silent: false })
@@ -27,11 +29,13 @@ export default function CallMedia({ call, manager, api }) {
   const [silent, setSilent] = useState(false)
   const [settingsOpen, showSettings] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
+  const [selectedLoan, selectLoan] = useState(null)
   const [inputs, setInputs] = useState([])
   const [outputs, setOutputs] = useState([])
   const [deviceIds, setDeviceIds] = useState({ microphone: '', speaker: '' })
   const [permission, setPermission] = useState('Microphone permission has not been requested')
   const [state, setState] = useState('Connecting')
+  const audit = useRemoteAudit(call, manager, api, state === 'Reconnecting')
   const [issue, setIssue] = useState('')
   const [audioBlocked, setAudioBlocked] = useState(false)
   const [quality, setQuality] = useState('Waiting for video')
@@ -44,7 +48,7 @@ export default function CallMedia({ call, manager, api }) {
 
   useEffect(() => {
     dialog.current.showModal()
-    const update = () => setFullscreen(document.fullscreenElement === shell.current)
+    const update = () => setFullscreen(!!document.fullscreenElement)
     document.addEventListener('fullscreenchange', update)
     return () => document.removeEventListener('fullscreenchange', update)
   }, [])
@@ -261,23 +265,27 @@ export default function CallMedia({ call, manager, api }) {
     } catch { setIssue('The selected audio device is unavailable.') }
   }
 
-  async function fullscreenToggle() {
+  async function fullscreenToggle(element = shell.current) {
     try {
-      if (document.fullscreenElement === shell.current) await document.exitFullscreen()
-      else await shell.current.requestFullscreen()
+      if (document.fullscreenElement) await document.exitFullscreen()
+      else await element.requestFullscreen()
     } catch { setIssue('Full-screen mode is unavailable in this browser.') }
   }
 
   return <dialog ref={dialog} className="call-media-dialog" aria-label="Live video call"
-    onCancel={event => event.preventDefault()}><section className="call-screen" ref={shell}>
+    onCancel={event => event.preventDefault()}><section className={"call-screen" + (audit.supported ? " remote-audit-screen" : "")} ref={shell}>
     <header className="call-screen-header">
-      <div><h1>{call.machine_name}</h1><span>{call.branch_name} · {call.station_id}</span></div>
+      <div><h1>{call.machine_name}</h1><span>{call.branch_name} · {call.station_id}
+        {audit.supported && call.accepted_user_name && ' · Auditor ' + call.accepted_user_name}</span></div>
       <div className="call-media-info" role="status">
         <span>{ending ? 'Ending' : call.status === 'RECONNECTING' ? 'Reconnecting' : joining ? state : 'Ready to join'}</span>
         <span>{quality}</span><time>{String(Math.floor(elapsed / 60)).padStart(2, '0')}:{String(elapsed % 60).padStart(2, '0')}</time>
       </div>
     </header>
-    <div className="call-testbed">
+    <div className={audit.supported ? "remote-audit-body" : "ordinary-call-body"}>
+    <div className="audit-video-column">
+    {audit.supported && <WeightIndicator audit={audit} />}
+    <div className="call-testbed" ref={testbed}>
       <video ref={frame} autoPlay playsInline muted aria-label="Machine testbed video" />
       <audio ref={audioElement} autoPlay />
       {!hasVideo && <div className="call-media-overlay">
@@ -285,6 +293,9 @@ export default function CallMedia({ call, manager, api }) {
           <Mic size={18} /> Join and enable microphone
         </button> : <p>{ending ? 'Closing the call…' : 'Waiting for machine video…'}</p>}
       </div>}
+    </div>
+    </div>
+    {audit.supported && <AuditPanel audit={audit} selected={selectedLoan} select={selectLoan} />}
     </div>
     {(issue || manager.error) && <div className="call-media-error" role="alert">{issue || manager.error}</div>}
     {audioBlocked && <button className="button secondary call-audio-unlock" onClick={async () => {
@@ -313,8 +324,16 @@ export default function CallMedia({ call, manager, api }) {
       }} title={silent ? 'Unmute speaker' : 'Mute speaker'}>{silent ? <VolumeX size={19} /> : <Volume2 size={19} />} Speaker</button>
       <button className="button secondary" aria-expanded={settingsOpen} onClick={() => showSettings(!settingsOpen)}>
         <Settings size={19} /> Audio settings</button>
-      <button className="button secondary" aria-pressed={fullscreen} onClick={fullscreenToggle}>
-        {fullscreen ? <Minimize size={19} /> : <Maximize size={19} />}{fullscreen ? 'Exit full screen' : 'Full screen'}</button>
+      <button className="button secondary" aria-pressed={fullscreen} onClick={() => fullscreenToggle()}>
+        {fullscreen ? <Minimize size={19} /> : <Maximize size={19} />}{fullscreen ? 'Exit full screen' : audit.supported ? 'Full workspace' : 'Full screen'}</button>
+      {audit.supported && <>
+        <button className="button secondary" onClick={() => fullscreenToggle(testbed.current)}>
+          <Maximize size={19} /> Full video</button>
+        <button className="button secondary" disabled={!audit.canAct} onClick={() => {
+          const selected = audit.detail?.loans.find(loan => loan.id === selectedLoan && loan.status === 'IN_PROGRESS')
+          audit.command('CAPTURE_EVIDENCE', selected ? { audit_loan_id: selected.id } : {})
+        }}><Camera size={19} /> Snapshot</button>
+      </>}
       <button className="button danger" disabled={ending || manager.busy || !call.can_end}
         onClick={() => manager.command('end', call)}><PhoneOff size={19} /> End call</button>
     </div>

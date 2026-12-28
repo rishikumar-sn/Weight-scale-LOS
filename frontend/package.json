@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test:calls": "node tests/verify-live-calling.mjs"
+    "test:calls": "node tests/verify-live-calling.mjs",
+    "test:remote-audit": "node tests/verify-remote-audit.mjs"
   },
   "dependencies": {
     "livekit-client": "^2.26.3",

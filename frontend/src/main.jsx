@@ -9,6 +9,8 @@ import { Inspection, InspectionDetail } from './Inspection.jsx'
 import { CallBell, CallDirectory, CallOverlays, useCalls } from './LiveCalling.jsx'
 import logo from './embsys_logo.svg'
 import './styles.css'
+import './remote-audit.css'
+import { AuditHistory, AuditSettings } from './AuditAdministration.jsx'
 
 const CallMedia = lazy(() => import('./CallMedia.jsx'))
 
@@ -688,6 +690,10 @@ function Workspace({ user, onSignOut }) {
   const callManager = useCalls(api, resetSession)
   const navigation = [...(isSuperAdmin ? adminNavigation : branchNavigation)]
   if (callManager.enabled) navigation.push(['calls', Video, 'Live Video Calling'])
+  if (callManager.remoteAudit) {
+    navigation.push(['audit-history', ClipboardCheck, 'Remote Audit History'])
+    if (isSuperAdmin) navigation.push(['audit-settings', ClipboardList, 'Remote Audit Settings'])
+  }
   const isCallHistory = route === 'call-history' && callManager.enabled
   useEffect(() => {
     const listener = () => { setRoute(readRoute()); window.scrollTo(0, 0) }
@@ -741,6 +747,8 @@ function Workspace({ user, onSignOut }) {
         <Notice>{error}</Notice>
         {selected === 'calls' && callManager.enabled && <CallDirectory key={route} manager={callManager}
           history={isCallHistory} api={api} branches={branches || []} />}
+        {route === 'audit-history' && callManager.remoteAudit && <AuditHistory api={api} user={user} />}
+        {route === 'audit-settings' && callManager.remoteAudit && isSuperAdmin && <AuditSettings api={api} />}
         {selected === 'new' && !isSuperAdmin && (branches ? <NewLoan branches={branches} openLoan={openLoan} onError={resetSession} /> : <p>Loading branches…</p>)}
         {selected === 'stations' && (branches ? <Stations stations={stations} branches={branches} isSuperAdmin={isSuperAdmin}
           onSaved={() => setRefresh(value => value + 1)} /> : <p>Loading stations…</p>)}

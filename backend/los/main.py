@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
 
 from . import administration, auth, call_media, call_runtime, calls, inspection, jobs, loans, station_videos
+from . import audit_actions, audit_loans, audit_report, remote_audit
 from .db import connect
 from .media import MAX_IMAGE_BYTES, MAX_RESULT_BYTES, MIB
 
@@ -95,7 +96,7 @@ def health():
     return {"status": "ok", "service": "EMBSYS LOS"}
 
 
-for router in (auth.router, loans.router, jobs.router, station_videos.router, inspection.router, administration.router, calls.router):
+for router in (auth.router, loans.router, jobs.router, station_videos.router, inspection.router, administration.router, calls.router, remote_audit.router):
     app.include_router(router, prefix="/api/v1")
 
 

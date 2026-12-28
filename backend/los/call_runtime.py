@@ -1,6 +1,7 @@
 """Durable deadlines and shared WebSocket delivery from PostgreSQL."""
 import asyncio
 import logging
+from time import monotonic
 from contextlib import asynccontextmanager
 from datetime import UTC, timedelta
 from urllib.parse import urlsplit
@@ -11,7 +12,7 @@ from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from starlette.concurrency import run_in_threadpool
 
-from . import call_media, calls
+from . import audit_state, call_media, calls
 from .call_state import MEDIA, TERMINAL, enabled, now, release_if_safe, scope, seconds, snapshot, transition
 from .db import connect
 
@@ -33,6 +34,7 @@ def reconcile(call_id):
                 transition(conn, call, "MISSED", reason="ring_timeout")
             return
         if status in MEDIA:
+            audit_state.expire_actions(conn, call)
             if not enabled():
                 transition(conn, call, "ENDING", reason="feature_disabled")
             elif call["deadline_at"] and call["deadline_at"] <= now():
@@ -193,6 +195,18 @@ def read_feed(socket, cursor, fingerprints):
         messages = []
         for row in rows:
             kind = row["event_type"]
+            if kind.startswith(("audit.", "call.message.")):
+                if not audit_state.enabled() or not calls.participant(actor, row):
+                    continue
+                if actor["kind"] == "station" and not (
+                    kind.startswith("call.message.") or (kind.startswith("audit.action.")
+                        and row["metadata"].get("action_type") in audit_state.MACHINE_ACTIONS)
+                ):
+                    continue
+                message = envelope(kind, {"call_id": row["id"]}, row)
+                message["payload"] = row["metadata"]
+                messages.append(message)
+                continue
             if kind == "notification.updated" and row["metadata"].get("recipient") != actor["id"]:
                 continue
             call = snapshot(conn, actor, row)
@@ -221,6 +235,34 @@ def read_feed(socket, cursor, fingerprints):
         return cursor, fingerprints, messages
 
 
+def weight_feed(socket, previous):
+    if socket.headers.get("X-Station-ID"):
+        return None, None
+    with connect() as conn:
+        actor = calls.authenticate(socket, conn)
+        if actor["kind"] != "los_user":
+            return None, None
+        clause, params = scope(actor)
+        call = conn.execute(f"""
+            SELECT c.id, c.status FROM video_call_sessions c JOIN stations s ON s.id = c.station_id
+            WHERE c.accepted_user_id = %s AND c.status IN ('ACTIVE','RECONNECTING')
+                AND s.remote_audit_version = 1 AND {clause}
+        """, (actor["id"], *params)).fetchone()
+        if not call:
+            return None, None
+        data = audit_state.latest(conn, call)
+        reading = data["reading"]
+        fingerprint = (str(call["id"]), data["status"], reading["reading_id"] if reading else None,
+                       data.get("last_received_at"))
+        if fingerprint == previous:
+            return previous, None
+        return fingerprint, {
+            "event_id": "weight:" + ":".join(str(value) for value in fingerprint),
+            "type": "call.weight.updated", "call_id": call["id"], "state_version": None,
+            "timestamp": data["server_time"], "payload": data,
+        }
+
+
 @calls.router.websocket("/events")
 async def events(socket: WebSocket):
     if not websocket_origin_allowed(socket):
@@ -230,12 +272,20 @@ async def events(socket: WebSocket):
         cursor, fingerprints, _ = await run_in_threadpool(read_feed, socket, None, None)
         await socket.accept()
         await socket.send_json(jsonable_encoder(envelope("connection.ready")))
+        next_events = 0
+        weight_fingerprint = None
         while True:
-            cursor, fingerprints, messages = await run_in_threadpool(read_feed, socket, cursor, fingerprints)
-            for message in messages:
-                await socket.send_json(jsonable_encoder(message))
+            if monotonic() >= next_events:
+                cursor, fingerprints, messages = await run_in_threadpool(read_feed, socket, cursor, fingerprints)
+                for message in messages:
+                    await socket.send_json(jsonable_encoder(message))
+                next_events = monotonic() + 2
+            if audit_state.enabled():
+                weight_fingerprint, weight = await run_in_threadpool(weight_feed, socket, weight_fingerprint)
+                if weight:
+                    await socket.send_json(jsonable_encoder(weight))
             try:
-                frame = await asyncio.wait_for(socket.receive(), timeout=2)
+                frame = await asyncio.wait_for(socket.receive(), timeout=1 / audit_state.rate() if audit_state.enabled() else 2)
                 if frame["type"] == "websocket.disconnect":
                     break
                 # The application event socket is server-to-client only.

@@ -75,6 +75,7 @@ class MediaStatus(MediaRole):
 class Capability(Payload):
     media_mode: Mode
     local_idle: bool
+    remote_audit_version: Literal[1] | None = None
 
 
 class LocalConfirmation(Payload):
@@ -133,7 +134,9 @@ def eligible_users(conn, target, branch):
 
 @router.get("/config")
 def config(actor=Depends(principal)):
-    return {"enabled": enabled(), "heartbeat_seconds": seconds("HEARTBEAT", 5)}
+    from . import audit_state
+    return {"enabled": enabled(), "heartbeat_seconds": seconds("HEARTBEAT", 5),
+            "remote_audit_enabled": audit_state.enabled(), "weight_hz": audit_state.rate()}
 
 
 @router.get("/recipients")
@@ -153,10 +156,14 @@ def capabilities(payload: Capability, actor=Depends(principal), conn=Depends(dat
     if hold and hold["operation_type"] == "call" and machine["call_media_mode"] != payload.media_mode:
         problem(409, "mode_locked", "The current call holds this machine's media mode.")
     conn.execute("""
-        UPDATE stations SET call_media_mode = %s, call_seen_at = clock_timestamp(), call_local_idle = %s
+        UPDATE stations SET call_media_mode = %s, call_seen_at = clock_timestamp(), call_local_idle = %s,
+            remote_audit_version = CASE WHEN %s THEN %s ELSE remote_audit_version END
         WHERE id = %s
-    """, (payload.media_mode, payload.local_idle and not hold, actor["id"]))
-    return {"enabled": enabled(), "heartbeat_seconds": seconds("HEARTBEAT", 5)}
+    """, (payload.media_mode, payload.local_idle and not hold,
+          "remote_audit_version" in payload.model_fields_set or not hold, payload.remote_audit_version, actor["id"]))
+    from . import audit_state
+    return {"enabled": enabled(), "heartbeat_seconds": seconds("HEARTBEAT", 5),
+            "remote_audit_enabled": audit_state.enabled(), "weight_hz": audit_state.rate()}
 
 
 @router.get("/current")

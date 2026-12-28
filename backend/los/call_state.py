@@ -76,7 +76,7 @@ def snapshot(conn, actor, call):
     result.update(call_id=call["id"], server_time=now(), deadline_at=call["deadline_at"],
                   heartbeat_seconds=seconds("HEARTBEAT", 5))
     result.update(conn.execute("""
-        SELECT s.name AS machine_name, b.name AS branch_name, u.name AS accepted_user_name,
+        SELECT s.name AS machine_name, s.remote_audit_version, b.name AS branch_name, u.name AS accepted_user_name,
                coalesce(i.name, s.name) AS caller_name
         FROM stations s CROSS JOIN branches b
         LEFT JOIN staff u ON u.id = %s
@@ -180,5 +180,8 @@ def transition(conn, call, status, *, actor=None, reason=None, accepted_user_id=
             WHERE operation_id = %s AND operation_type = 'call'
         """, (hold, call["id"]))
     release_if_safe(conn, row)
+    if status in ("RECONNECTING", "ENDING"):
+        from .audit_state import on_call_transition
+        on_call_transition(conn, row)
     event(conn, row, f"call.{status.lower()}", actor, {"end_reason": reason} if reason else None)
     return row

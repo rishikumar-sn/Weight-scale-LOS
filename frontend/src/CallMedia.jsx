@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { ConnectionState, Room, RoomEvent, Track } from 'livekit-client'
-import { Camera, Maximize, Mic, MicOff, Minimize, PhoneOff, Settings, Volume2, VolumeX } from 'lucide-react'
+import { Camera, ClipboardCheck, Maximize, Maximize2, MessageSquare, Mic, MicOff, Minimize, PhoneOff, Settings, Volume2, VolumeX, X } from 'lucide-react'
 import { callJSON } from './LiveCalling.jsx'
-import { AuditPanel, WeightIndicator, useRemoteAudit } from './RemoteAudit.jsx'
+import { AuditPanel, CallChat, WeightIndicator, useRemoteAudit } from './RemoteAudit.jsx'
 
 function tracks(room, call) {
   const station = 'station:' + call.station_id
@@ -14,12 +14,24 @@ function tracks(room, call) {
     videoSid: video?.trackSid, audioSid: audio?.trackSid, camera }
 }
 
+function CallControl({ label, children, danger, ...props }) {
+  return <span className="call-control">
+    <button type="button" className={'button call-control-button ' + (danger ? 'danger' : 'secondary')}
+      aria-label={label} {...props}>{children}</button>
+    <span className="call-control-hint" aria-hidden="true">{label}</span>
+  </span>
+}
+
 export default function CallMedia({ call, manager, api }) {
   const dialog = useRef(null)
   const shell = useRef(null)
   const frame = useRef(null)
   const testbed = useRef(null)
   const audioElement = useRef(null)
+  const auditTab = useRef(null)
+  const chatTab = useRef(null)
+  const auditControl = useRef(null)
+  const chatControl = useRef(null)
   const roomRef = useRef(null)
   const settings = useRef({ microphone: '', speaker: '', muted: false, silent: false })
   const callRef = useRef(call)
@@ -29,6 +41,7 @@ export default function CallMedia({ call, manager, api }) {
   const [silent, setSilent] = useState(false)
   const [settingsOpen, showSettings] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
+  const [activePanel, setActivePanel] = useState(() => window.matchMedia('(max-width: 760px)').matches ? 'audit' : 'chat')
   const [selectedLoan, selectLoan] = useState(null)
   const [inputs, setInputs] = useState([])
   const [outputs, setOutputs] = useState([])
@@ -44,11 +57,12 @@ export default function CallMedia({ call, manager, api }) {
   const [hasVideo, setHasVideo] = useState(false)
   const callId = call.call_id
   const ending = call.status === 'ENDING'
+  const callError = issue || manager.error || (activePanel !== 'audit' ? audit.error : '')
   const outputSwitch = typeof HTMLMediaElement.prototype.setSinkId === 'function'
 
   useEffect(() => {
     dialog.current.showModal()
-    const update = () => setFullscreen(!!document.fullscreenElement)
+    const update = () => setFullscreen(document.fullscreenElement === shell.current)
     document.addEventListener('fullscreenchange', update)
     return () => document.removeEventListener('fullscreenchange', update)
   }, [])
@@ -272,6 +286,30 @@ export default function CallMedia({ call, manager, api }) {
     } catch { setIssue('Full-screen mode is unavailable in this browser.') }
   }
 
+  function showPanel(panel) {
+    setActivePanel(panel)
+    const tab = panel === 'audit' ? auditTab : chatTab
+    requestAnimationFrame(() => tab.current?.focus({ preventScroll: true }))
+  }
+
+  function hidePanel() {
+    const control = activePanel === 'audit' ? auditControl : chatControl
+    setActivePanel(null)
+    requestAnimationFrame(() => control.current?.focus({ preventScroll: true }))
+  }
+
+  function navigatePanels(event) {
+    const next = {
+      ArrowLeft: activePanel === 'audit' ? 'chat' : 'audit',
+      ArrowRight: activePanel === 'audit' ? 'chat' : 'audit',
+      Home: 'audit',
+      End: 'chat',
+    }[event.key]
+    if (!next) return
+    event.preventDefault()
+    showPanel(next)
+  }
+
   return <dialog ref={dialog} className="call-media-dialog" aria-label="Live video call"
     onCancel={event => event.preventDefault()}><section className={"call-screen" + (audit.supported ? " remote-audit-screen" : "")} ref={shell}>
     <header className="call-screen-header">
@@ -282,7 +320,8 @@ export default function CallMedia({ call, manager, api }) {
         <span>{quality}</span><time>{String(Math.floor(elapsed / 60)).padStart(2, '0')}:{String(elapsed % 60).padStart(2, '0')}</time>
       </div>
     </header>
-    <div className={audit.supported ? "remote-audit-body" : "ordinary-call-body"}>
+    <div className={audit.supported ? "remote-audit-body" : "ordinary-call-body"}
+      data-panel-open={audit.supported && activePanel !== null}>
     <div className="audit-video-column">
     {audit.supported && <WeightIndicator audit={audit} />}
     <div className="call-testbed" ref={testbed}>
@@ -295,14 +334,34 @@ export default function CallMedia({ call, manager, api }) {
       </div>}
     </div>
     </div>
-    {audit.supported && <AuditPanel audit={audit} selected={selectedLoan} select={selectLoan} />}
+    {audit.supported && <aside className="audit-sidebar" id="call-side-panel" aria-label="Call side panel" hidden={!activePanel}>
+      <header className="call-panel-header">
+        <div className="call-panel-tabs" role="tablist" aria-label="Call panels" onKeyDown={navigatePanels}>
+          <button type="button" role="tab" id="call-audit-tab" ref={auditTab} aria-controls="call-audit-panel"
+            aria-selected={activePanel === 'audit'} tabIndex={activePanel === 'audit' ? 0 : -1}
+            onClick={() => showPanel('audit')}><ClipboardCheck size={17} /> Audit</button>
+          <button type="button" role="tab" id="call-chat-tab" ref={chatTab} aria-controls="call-chat-panel"
+            aria-selected={activePanel === 'chat'} tabIndex={activePanel === 'chat' ? 0 : -1}
+            onClick={() => showPanel('chat')}><MessageSquare size={17} /> Chat</button>
+        </div>
+        <button type="button" className="button secondary call-panel-hide" aria-label="Hide side panel" onClick={hidePanel}>
+          <X size={16} /> Hide
+        </button>
+      </header>
+      <div className="call-panel-content" role="tabpanel" id="call-audit-panel" aria-labelledby="call-audit-tab" hidden={activePanel !== 'audit'}>
+        <AuditPanel audit={audit} selected={selectedLoan} select={selectLoan} />
+      </div>
+      <div className="call-panel-content" role="tabpanel" id="call-chat-panel" aria-labelledby="call-chat-tab" hidden={activePanel !== 'chat'}>
+        <CallChat audit={audit} open={activePanel === 'chat'} />
+      </div>
+    </aside>}
     </div>
-    {(issue || manager.error) && <div className="call-media-error" role="alert">{issue || manager.error}</div>}
+    {callError && <div className="call-media-error" role="alert">{callError}</div>}
     {audioBlocked && <button className="button secondary call-audio-unlock" onClick={async () => {
       try { await roomRef.current?.startAudio(); await audioElement.current.play(); setAudioBlocked(false) }
       catch { setIssue('The browser could not start audio playback.') }
     }}>Enable audio</button>}
-    {settingsOpen && <div className="call-audio-settings">
+    {settingsOpen && <div className="call-audio-settings" id="call-audio-settings">
       <label>Microphone<select value={deviceIds.microphone} onChange={e => switchDevice('microphone', e.target.value)}>
         <option value="">System default</option>{inputs.filter(d => d.deviceId && d.deviceId !== 'default').map((d, i) =>
           <option key={d.deviceId} value={d.deviceId}>{d.label || 'Microphone ' + (i + 1)}</option>)}
@@ -314,28 +373,39 @@ export default function CallMedia({ call, manager, api }) {
       <span>{permission}</span><label>Microphone level <meter min="0" max="1" value={level} /></label>
       {joining && <button className="button secondary" onClick={retryMicrophone}>Retry microphone</button>}
     </div>}
-    <div className="call-controls">
-      <button className="button secondary" disabled={!joining || ending} onClick={toggleMicrophone}
-        title={muted ? 'Unmute microphone' : 'Mute microphone'}>{muted ? <MicOff size={19} /> : <Mic size={19} />}{muted ? 'Unmute' : 'Mute'}</button>
-      <button className="button secondary" onClick={() => {
+    <div className="call-controls" role="group" aria-label="Call controls">
+      <CallControl label={muted ? 'Unmute microphone' : 'Mute microphone'} data-active={muted}
+        disabled={!joining || ending} onClick={toggleMicrophone}>
+        {muted ? <MicOff size={20} /> : <Mic size={20} />}
+      </CallControl>
+      <CallControl label={silent ? 'Unmute speaker' : 'Mute speaker'} data-active={silent} onClick={() => {
         settings.current.silent = !silent
         audioElement.current.muted = !silent
         setSilent(!silent)
-      }} title={silent ? 'Unmute speaker' : 'Mute speaker'}>{silent ? <VolumeX size={19} /> : <Volume2 size={19} />} Speaker</button>
-      <button className="button secondary" aria-expanded={settingsOpen} onClick={() => showSettings(!settingsOpen)}>
-        <Settings size={19} /> Audio settings</button>
-      <button className="button secondary" aria-pressed={fullscreen} onClick={() => fullscreenToggle()}>
-        {fullscreen ? <Minimize size={19} /> : <Maximize size={19} />}{fullscreen ? 'Exit full screen' : audit.supported ? 'Full workspace' : 'Full screen'}</button>
+      }}>{silent ? <VolumeX size={20} /> : <Volume2 size={20} />}</CallControl>
+      <CallControl label="Audio settings" aria-expanded={settingsOpen} aria-controls="call-audio-settings"
+        onClick={() => showSettings(!settingsOpen)}><Settings size={20} /></CallControl>
+      <CallControl label={fullscreen ? 'Exit full screen' : audit.supported ? 'Full workspace' : 'Full screen'}
+        onClick={() => fullscreenToggle()}>
+        {fullscreen ? <Minimize size={20} /> : <Maximize size={20} />}
+      </CallControl>
       {audit.supported && <>
-        <button className="button secondary" onClick={() => fullscreenToggle(testbed.current)}>
-          <Maximize size={19} /> Full video</button>
-        <button className="button secondary" disabled={!audit.canAct} onClick={() => {
+        <CallControl label="Full video" onClick={() => fullscreenToggle(testbed.current)}>
+          <Maximize2 size={20} />
+        </CallControl>
+        <CallControl label="Snapshot" disabled={!audit.canAct} onClick={() => {
           const selected = audit.detail?.loans.find(loan => loan.id === selectedLoan && loan.status === 'IN_PROGRESS')
           audit.command('CAPTURE_EVIDENCE', selected ? { audit_loan_id: selected.id } : {})
-        }}><Camera size={19} /> Snapshot</button>
+        }}><Camera size={20} /></CallControl>
+        <CallControl ref={auditControl} label={activePanel === 'audit' ? 'Hide audit' : 'Open audit'}
+          aria-expanded={activePanel === 'audit'} aria-controls="call-audit-panel"
+          onClick={() => activePanel === 'audit' ? hidePanel() : showPanel('audit')}><ClipboardCheck size={20} /></CallControl>
+        <CallControl ref={chatControl} label={activePanel === 'chat' ? 'Hide chat' : 'Open chat'}
+          aria-expanded={activePanel === 'chat'} aria-controls="call-chat-panel"
+          onClick={() => activePanel === 'chat' ? hidePanel() : showPanel('chat')}><MessageSquare size={20} /></CallControl>
       </>}
-      <button className="button danger" disabled={ending || manager.busy || !call.can_end}
-        onClick={() => manager.command('end', call)}><PhoneOff size={19} /> End call</button>
+      <CallControl label="End call" danger disabled={ending || manager.busy || !call.can_end}
+        onClick={() => manager.command('end', call)}><PhoneOff size={20} /></CallControl>
     </div>
   </section></dialog>
 }

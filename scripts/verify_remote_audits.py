@@ -170,12 +170,17 @@ class RemoteAuditTest(LiveCallsTest):
         msg = self.check(self.staff.post(self.base + "/messages", json=payload), 201)
         self.assertEqual(self.check(self.staff.post(self.base + "/messages", json=payload), 201)["id"], msg["id"])
         self.assertEqual(msg["content"], templates[0]["translations"]["ta"])
-        self.assertEqual(self.check(self.machine.get(self.base + "/messages"))[0]["status"], "SENT")
-        ack_path = self.base + "/messages/" + msg["id"] + "/ack"
-        ack = {"reservation_generation": self.generation, "status": "ACKNOWLEDGED"}
-        self.check(self.machine.post(ack_path, json=ack), 409)
-        self.check(self.machine.post(ack_path, json={**ack, "status": "DELIVERED"}))
-        self.assertEqual(self.check(self.machine.post(ack_path, json=ack))["status"], "ACKNOWLEDGED")
+        custom = self.check(self.staff.post(self.base + "/messages", json={
+            "request_id": str(uuid4()), "language": "en", "content": "Hold the item steady.",
+        }), 201)
+        inbox = self.check(self.machine.get(self.base + "/messages"))
+        self.assertEqual([entry["id"] for entry in inbox], [msg["id"], custom["id"]])
+        self.assertEqual([entry["content"] for entry in inbox], [msg["content"], "Hold the item steady."])
+        for entry in inbox:
+            self.assertEqual(entry["status"], "SENT")
+            self.assertNotIn("delivered_at", entry)
+            self.assertNotIn("acknowledged_at", entry)
+        self.assertEqual(self.check(self.staff.get(self.base + "/messages")), inbox)
         link = self.check(self.staff.post(self.base + "/audit-loans", json={"loan_id": loan}), 201)
         policy = PREFIX + "/audit-weight-policies/EMPTY_PACKET/3"
         self.check(self.manager.put(policy, json={"tolerance_g": "0.010", "fallback_samples": 3, "fallback_spread_g": "0.001"}))

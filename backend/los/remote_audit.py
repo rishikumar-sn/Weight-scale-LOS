@@ -59,10 +59,6 @@ class Message(Payload):
         return self
 
 
-class Acknowledgement(Generation):
-    status: Literal["DELIVERED", "ACKNOWLEDGED"]
-
-
 class Translations(Payload):
     en: Text
     ta: Text
@@ -147,10 +143,9 @@ def telemetry(call_id: UUID, payload: Telemetry, actor=Depends(principal), conn=
 
 
 def message_view(row):
-    return {
-        **{key: value for key, value in row.items() if key != "request_id"},
-        "status": "ACKNOWLEDGED" if row["acknowledged_at"] else "DELIVERED" if row["delivered_at"] else "SENT",
-    }
+    fields = ("id", "call_id", "sender_id", "template_id", "language", "content", "sent_at")
+    return {**{key: row[key] for key in fields}, "status": "SENT",
+            **({"sender_name": row["sender_name"]} if "sender_name" in row else {})}
 
 
 @router.post(CALL + "/messages", status_code=201)
@@ -186,28 +181,6 @@ def messages(call_id: UUID, actor=Depends(principal), conn=Depends(database)):
         SELECT m.*, s.name AS sender_name FROM call_messages m JOIN staff s ON s.id = m.sender_id
         WHERE m.call_id = %s ORDER BY m.sent_at, m.id
     """, (call_id,))]
-
-
-@router.post(CALL + "/messages/{message_id}/ack")
-def acknowledge(call_id: UUID, message_id: UUID, payload: Acknowledgement,
-                actor=Depends(principal), conn=Depends(database)):
-    call = state.scope_call(conn, actor, call_id, machine=True, active=True, lock=True,
-                            generation=payload.reservation_generation)
-    row = conn.execute("SELECT * FROM call_messages WHERE id = %s AND call_id = %s",
-                       (message_id, call_id)).fetchone()
-    if not row:
-        problem(404, "message_not_found", "Message not found.")
-    if payload.status == "ACKNOWLEDGED" and not row["delivered_at"]:
-        problem(409, "message_not_delivered", "Confirm delivery before acknowledging.")
-    field, kind = {
-        "DELIVERED": ("delivered_at", "call.message.delivered"),
-        "ACKNOWLEDGED": ("acknowledged_at", "call.message.acknowledged"),
-    }[payload.status]
-    if row[field] is None:
-        row = conn.execute(f"UPDATE call_messages SET {field} = clock_timestamp() WHERE id = %s RETURNING *",
-                           (message_id,)).fetchone()
-        event(conn, call, kind, actor, {"message_id": str(message_id)})
-    return message_view(row)
 
 
 @router.get("/quick-chat-templates")

@@ -115,11 +115,6 @@ class AuditAgent:
         self.require_lease(call_id, generation)
         return self.request("GET", f"/calls/{call_id}/messages")
 
-    def message_state(self, call_id, generation, message_id, status):
-        self.require_lease(call_id, generation)
-        return self.request("POST", f"/calls/{call_id}/messages/{message_id}/ack",
-                            json_body={"status": status, "reservation_generation": generation})
-
     def poll(self, call_id, generation):
         self.require_lease(call_id, generation)
         if not self.command_lock.acquire(blocking=False):

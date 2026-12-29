@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { Camera, ClipboardCheck, MessageSquare, ScanLine } from 'lucide-react'
+import { Camera, ClipboardCheck, MessageSquare, ScanLine, Send, Settings2, Zap } from 'lucide-react'
 import { auditEvents, callJSON } from './LiveCalling.jsx'
 
 const recorded = 'Not Recorded'
@@ -27,15 +27,26 @@ export function useRemoteAudit(call, manager, api, mediaReconnecting) {
   const retryIds = useRef(new Map())
   const version = useRef(0)
   const weightTime = useRef(0)
+  const chatVersion = useRef(0)
+
+  const refreshMessages = useCallback(async () => {
+    const id = ++chatVersion.current
+    const chat = await api(base + '/messages')
+    if (id === chatVersion.current) setMessages(chat)
+  }, [api, base])
+
+  function showMessage(message) {
+    setMessages(previous => previous.some(item => item.id === message.id) ? previous : [...previous, message])
+    refreshMessages().catch(() => {})
+  }
 
   const refresh = useCallback(async () => {
     const id = ++version.current
-    const [current, chat] = await Promise.all([api(base + '/audits'), api(base + '/messages')])
+    const current = await api(base + '/audits')
     const data = current ? await api('/audits/' + current.id) : null
     if (id === version.current) {
       setAudit(current)
       setDetail(data)
-      setMessages(chat)
     }
   }, [api, base])
 
@@ -48,16 +59,23 @@ export function useRemoteAudit(call, manager, api, mediaReconnecting) {
 
   useEffect(() => {
     if (!supported) return
+    const load = () => Promise.all([refresh(), refreshMessages()]).catch(e => setError(e.message))
     const notify = e => {
       if (e.detail.call_id !== call.call_id) return
       if (e.detail.type === 'call.weight.updated') saveWeight(e.detail.payload)
+      else if (e.detail.type === 'call.message.created') refreshMessages().catch(e => setError(e.message))
       else refresh().catch(e => setError(e.message))
     }
     auditEvents.addEventListener('update', notify)
-    const poll = setInterval(() => refresh().catch(e => setError(e.message)), 4000)
-    refresh().catch(e => setError(e.message))
-    return () => { clearInterval(poll); auditEvents.removeEventListener('update', notify); version.current++ }
-  }, [call.call_id, refresh, saveWeight, supported])
+    const poll = setInterval(load, 4000)
+    load()
+    return () => {
+      clearInterval(poll)
+      auditEvents.removeEventListener('update', notify)
+      version.current++
+      chatVersion.current++
+    }
+  }, [call.call_id, refresh, refreshMessages, saveWeight, supported])
 
   useEffect(() => {
     if (!supported || call.status !== 'ACTIVE' || mediaReconnecting) { setWeight(null); return }
@@ -112,7 +130,7 @@ export function useRemoteAudit(call, manager, api, mediaReconnecting) {
     return () => clearTimeout(timer)
   }, [latest, weight, weightAge])
   return {
-    api, base, supported, active, audit, detail, messages, weight, reading: latest && fresh ? latest : null,
+    api, base, supported, active, audit, detail, messages, showMessage, weight, reading: latest && fresh ? latest : null,
     busy, error, setError, mutate, start: () => mutate(base + '/audits', null),
     command: (type, data = {}) => mutate(base + '/audit-actions', { action_type: type, ...data }, true),
     canAct: active && audit?.status === 'IN_PROGRESS' && !busy,
@@ -131,42 +149,117 @@ export function WeightIndicator({ audit }) {
   </div>
 }
 
-function QuickChat({ audit }) {
-  const [templates, setTemplates] = useState([])
+export function CallChat({ audit, open }) {
+  const [templates, setTemplates] = useState(null)
   const [language, setLanguage] = useState('en')
   const [category, setCategory] = useState('')
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [message, setMessage] = useState('')
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const [templateError, setTemplateError] = useState('')
+  const inFlight = useRef(false)
+  const retryIds = useRef(new Map())
+  const log = useRef(null)
+  const atLatest = useRef(true)
+  const lastMessageId = audit.messages.at(-1)?.id
+
   useEffect(() => {
+    let current = true
     audit.api('/quick-chat-templates').then(result => {
-      setTemplates(result); setCategory(result[0]?.category || '')
-    }).catch(e => audit.setError(e.message))
-  }, [audit.api, audit.setError])
-  const send = data => audit.mutate(audit.base + '/messages', { ...data, language }, true)
-  const categories = [...new Set(templates.map(t => t.category))]
-  return <details className="audit-drawer"><summary><MessageSquare size={17} /> Quick chat <span>{audit.messages.length}</span></summary>
-    <div className="audit-row">
-      <label>Machine display language<select value={language} onChange={e => setLanguage(e.target.value)}>
-        <option value="en">English</option><option value="ta">தமிழ்</option><option value="hi">हिन्दी</option>
-      </select></label>
-      <label>Category<select value={category} onChange={e => setCategory(e.target.value)}>
-        {categories.map(item => <option key={item}>{item}</option>)}
-      </select></label>
-    </div>
-    <div className="audit-instructions">{templates.filter(t => t.category === category).map(t =>
-      <button type="button" className="button secondary" key={t.id} disabled={!audit.active || audit.busy}
-        onClick={() => send({ template_id: t.id })}>{t.translations[language]}</button>)}</div>
-    <form className="audit-row" onSubmit={async e => {
-      e.preventDefault()
-      if (await send({ content: message })) setMessage('')
+      if (current) setTemplates(result)
+    }).catch(e => {
+      if (current) setTemplateError(e.message)
+    })
+    return () => { current = false }
+  }, [audit.api])
+
+  useEffect(() => {
+    if (open && atLatest.current) log.current.scrollTop = log.current.scrollHeight
+  }, [lastMessageId, open])
+
+  async function send(data) {
+    if (!audit.active || inFlight.current) return false
+    inFlight.current = true
+    setSending(true)
+    setError('')
+    const body = { ...data, language }
+    const key = JSON.stringify(body)
+    if (!retryIds.current.has(key)) retryIds.current.set(key, crypto.randomUUID())
+    try {
+      const result = await audit.api(audit.base + '/messages', callJSON({ ...body, request_id: retryIds.current.get(key) }))
+      retryIds.current.delete(key)
+      atLatest.current = true
+      audit.showMessage(result)
+      return true
+    } catch (e) {
+      if (e.status) retryIds.current.delete(key)
+      setError(e.message)
+      return false
+    } finally {
+      inFlight.current = false
+      setSending(false)
+    }
+  }
+
+  const categories = [...new Set(templates?.map(t => t.category))]
+  const replies = templates?.filter(t => !category || t.category === category)
+    .sort((a, b) => Number(b.category === 'General') - Number(a.category === 'General'))
+  const canSend = audit.active && !sending
+
+  return <section className="call-chat" id="call-chat" aria-labelledby="call-chat-title">
+    <header className="call-chat-header">
+      <h2 id="call-chat-title"><MessageSquare size={18} /> Call chat</h2>
+      <button type="button" className="icon-button" aria-label="Chat settings" title="Chat settings"
+        aria-expanded={settingsOpen} aria-controls="call-chat-settings" onClick={() => setSettingsOpen(!settingsOpen)}>
+        <Settings2 size={19} />
+      </button>
+      <div className="call-chat-settings" id="call-chat-settings" hidden={!settingsOpen}>
+        <label>Machine display language<select value={language} onChange={e => setLanguage(e.target.value)}>
+          <option value="en">English</option><option value="ta">தமிழ்</option><option value="hi">हिन्दी</option>
+        </select></label>
+        {categories.length > 1 && <label>Reply category<select value={category} onChange={e => setCategory(e.target.value)}>
+          <option value="">All categories</option>
+          {categories.map(item => <option key={item}>{item}</option>)}
+        </select></label>}
+      </div>
+    </header>
+    <div className="call-chat-history" ref={log} role="log" aria-label="Messages" tabIndex={0} onScroll={e => {
+      const box = e.currentTarget
+      atLatest.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24
     }}>
-      <label>Custom message<input value={message} maxLength={1000} onChange={e => setMessage(e.target.value)} required /></label>
-      <button className="button primary" disabled={!audit.active || audit.busy}>Send</button>
-    </form>
-    <ul className="audit-chat-log">{audit.messages.slice(-20).map(m => <li key={m.id}>
-      <strong>{m.content}</strong><small>{labels(m.status)} · {m.status === 'ACKNOWLEDGED' ? date(m.acknowledged_at) :
-        m.status === 'DELIVERED' ? date(m.delivered_at) : date(m.sent_at)}</small>
-    </li>)}</ul>
-  </details>
+      {!audit.messages.length ? <p className="call-chat-empty">Send a message to the machine operator.</p> :
+        <ol className="call-chat-log">{audit.messages.map(m => <li key={m.id}>
+          <span lang={m.language}>{m.content}</span>
+          <small>Sent · <time dateTime={m.sent_at}>{date(m.sent_at)}</time></small>
+        </li>)}</ol>}
+    </div>
+    <div className="call-chat-footer">
+      <div className="call-chat-reply-heading">
+        <h3><Zap size={15} /> Quick replies</h3>
+        <span>Tap to send</span>
+      </div>
+      {templateError ? <p className="audit-error" role="alert">{templateError}</p> : replies?.length ?
+        <div className="call-chat-replies" key={category} role="group" aria-label="Tap a quick reply to send">
+          {replies.map(t => <button type="button" key={t.id} disabled={!canSend} onClick={() => send({ template_id: t.id })}>
+            {t.translations[language]}
+          </button>)}
+        </div> : <p className="call-chat-hint">{replies ? 'No quick replies available.' : 'Loading quick replies…'}</p>}
+      {error && <p className="audit-error" role="alert">{error}</p>}
+      {!audit.active && <p className="call-chat-hint" role="status">Messages can be sent when the call is connected.</p>}
+      <form className="call-chat-compose" onSubmit={async e => {
+        e.preventDefault()
+        const content = message.trim()
+        if (content && await send({ content })) setMessage(current => current === message ? '' : current)
+      }}>
+        <input aria-label="Message to the machine operator" placeholder="Type a message…" value={message}
+          maxLength={1000} onChange={e => setMessage(e.target.value)} />
+        <button type="submit" className="button primary" disabled={!canSend || !message.trim()}>
+          <Send size={16} /> Send
+        </button>
+      </form>
+    </div>
+  </section>
 }
 
 function Identify({ audit, select }) {
@@ -456,8 +549,8 @@ export function AuditPanel({ audit, selected, select }) {
   const [notes, setNotes] = useState('')
   const link = audit.detail?.loans.find(loan => loan.id === selected)
   const incomplete = audit.audit?.status === 'IN_PROGRESS'
-  return <aside className="audit-panel" aria-label="Remote audit tools">
-    <div className="audit-panel-title"><ClipboardCheck size={22} /><div><h2>EMBSYS Remote Audit</h2>
+  return <section className="audit-panel" aria-labelledby="call-audit-title">
+    <div className="audit-panel-title"><ClipboardCheck size={22} /><div><h2 id="call-audit-title">EMBSYS Remote Audit</h2>
       <span>{audit.audit ? labels(audit.audit.status) : 'Live call'}</span></div></div>
     {audit.error && <p role="alert" className="audit-error">{audit.error}</p>}
     {!audit.audit ? <button className="button primary" disabled={!audit.active || audit.busy} onClick={audit.start}>Start Audit</button> :
@@ -495,6 +588,5 @@ export function AuditPanel({ audit, selected, select }) {
         <button className="button secondary" disabled={!audit.canAct} onClick={() => setFinishing(true)}>Complete audit session</button>)}
       <details className="audit-drawer"><summary>Evidence gallery</summary><Gallery detail={audit.detail} /></details>
       <details className="audit-drawer"><summary>Audit activity</summary><Timeline detail={audit.detail} /></details></>}
-    <QuickChat audit={audit} />
-  </aside>
+  </section>
 }

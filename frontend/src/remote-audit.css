@@ -1,6 +1,7 @@
 .call-screen { grid-template-rows: auto minmax(0, 1fr); grid-auto-rows: auto; }
 .ordinary-call-body, .audit-video-column { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
-.remote-audit-body { min-height: 0; display: grid; grid-template-columns: minmax(0, 65fr) minmax(330px, 35fr); }
+.remote-audit-body { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.remote-audit-body[data-panel-open=true] { grid-template-columns: minmax(0, 65fr) minmax(330px, 35fr); }
 .remote-audit-body .audit-video-column { grid-template-rows: auto minmax(0, 1fr); background: #0c181c; }
 .remote-audit-body .call-testbed { min-height: 0; }
 .remote-audit-body .call-testbed:fullscreen { background: #050b0d; }
@@ -10,7 +11,31 @@
 .audit-weight span { color: #b5ceca; font-size: .77rem; }
 .audit-weight strong { font-size: clamp(1.8rem, 3vw, 2.95rem); font-variant-numeric: tabular-nums; color: #9cf2da; line-height: 1; }
 .audit-weight small { font-size: .48em; }
-.audit-panel { min-width: 0; overflow: auto; padding: 1rem; display: flex; flex-direction: column; align-items: stretch; gap: .75rem; background: #f2f7f5; color: #19332d; border-left: 1px solid #c7d9d3; }
+.audit-sidebar {
+  min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr);
+  background: #f2f7f5; border-left: 1px solid #c7d9d3;
+}
+.audit-sidebar[hidden], .call-panel-content[hidden] { display: none; }
+.call-panel-header {
+  display: flex; justify-content: space-between; align-items: center; gap: .6rem;
+  background: #f2f7f5; border-bottom: 1px solid #c7d9d3; padding: .55rem .85rem;
+}
+.call-panel-tabs {
+  display: flex; gap: .2rem; padding: .2rem; border-radius: .65rem; background: #e3eee9;
+}
+.call-panel-tabs button {
+  display: inline-flex; align-items: center; gap: .35rem; min-height: 2.25rem; padding: .35rem .7rem;
+  border: 0; border-radius: .45rem; color: #31574b; background: transparent; font-size: .85rem; font-weight: 650;
+}
+.call-panel-tabs button:hover { background: #d3e7dd; }
+.call-panel-tabs button[aria-selected=true] { background: #195a49; color: #fff; }
+.call-panel-header .call-panel-hide { min-height: 2.25rem; padding: .3rem .55rem; font-size: .8rem; }
+.call-panel-content { min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
+.audit-panel {
+  min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 1rem;
+  display: flex; flex-direction: column; align-items: stretch; gap: .75rem; color: #19332d;
+}
+.audit-panel > * { flex-shrink: 0; }
 .audit-panel-title { display: flex; align-items: center; gap: .65rem; color: #165d4a; }
 .audit-panel-title h2 { font-size: 1.15rem; margin: 0; }
 .audit-panel-title span, .audit-panel small { font-size: .78rem; color: #4e6961; }
@@ -36,15 +61,13 @@
 .audit-facts > div { min-width: 0; padding: .42rem; background: #e7f1ed; border-radius: .35rem; overflow-wrap: anywhere; }
 .audit-facts dt { font-size: .76rem; color: #4d6b60; }
 .audit-facts dd { margin: .1rem 0 0; font-weight: 650; }
-.audit-tabs, .audit-links, .audit-instructions { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .55rem; }
-.audit-instructions { max-height: 10.5rem; overflow: auto; margin-top: .5rem; }
+.audit-tabs, .audit-links { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .55rem; }
 .audit-tabs button { background: #fff; border: 1px solid #b9d1c8; border-radius: .35rem; padding: .35rem .48rem; color: #25493e; cursor: pointer; }
 .audit-tabs button[aria-selected=true] { background: #246757; color: #fff; }
 .audit-match { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .4rem 0; border-bottom: 1px solid #e0ece8; }
-.audit-match span, .audit-timeline li, .audit-chat-log li { display: grid; gap: .14rem; }
-.audit-timeline, .audit-chat-log { list-style: none; padding: 0; margin: .45rem 0; }
-.audit-timeline li, .audit-chat-log li { padding: .35rem .25rem; border-bottom: 1px solid #dbe8e3; overflow-wrap: anywhere; }
-.audit-chat-log { max-height: 12rem; overflow: auto; }
+.audit-match span, .audit-timeline li { display: grid; gap: .14rem; }
+.audit-timeline { list-style: none; padding: 0; margin: .45rem 0; }
+.audit-timeline li { padding: .35rem .25rem; border-bottom: 1px solid #dbe8e3; overflow-wrap: anywhere; }
 .audit-gallery, .audit-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
 .audit-gallery figure, .audit-zoom { margin: 0; min-width: 0; }
 .audit-gallery img { display: block; width: 100%; height: 7rem; object-fit: contain; background: #152925; }
@@ -58,9 +81,57 @@
 .audit-error { color: #8d2923; background: #fcebe8; border-radius: .35rem; padding: .5rem; }
 .audit-admin { display: grid; gap: 1rem; }
 .audit-admin section { display: grid; gap: .65rem; padding: 1rem; background: #fff; border: 1px solid #cbdcd6; border-radius: .55rem; }
+.call-chat {
+  min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: auto;
+  background: #fff; color: #19332d;
+}
+.call-chat-settings[hidden] { display: none; }
+.call-chat-header, .call-chat-reply-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+}
+.call-chat-header { flex-shrink: 0; position: relative; border-bottom: 1px solid #deebe5; padding: .35rem 1rem; }
+.call-chat-header h2 { color: #165d4a; }
+.call-chat-header h2 svg, .call-chat-reply-heading svg { color: #24765f; }
+.call-chat-settings {
+  position: absolute; z-index: 2; right: .75rem; top: calc(100% + .25rem);
+  max-width: calc(100% - 1.5rem); display: grid; gap: .65rem; padding: .75rem;
+  border: 1px solid #c7d9d3; border-radius: .6rem; background: white; box-shadow: 0 6px 18px #183e3026;
+}
+.call-chat-settings label { display: grid; gap: .25rem; font-size: .8rem; font-weight: 650; }
+.call-chat-settings select, .call-chat-compose input {
+  width: 100%; min-width: 0; border: 1px solid #b3c9c1; border-radius: .55rem;
+  background: white; color: #17342c; padding: .45rem .65rem;
+}
+.call-chat-history {
+  flex: 1; min-height: 2rem; overflow: auto; overscroll-behavior: contain; padding: .6rem 1rem; background: #f7faf9;
+}
+.call-chat-empty { margin: .3rem 0; color: #4e6961; font-size: .85rem; }
+.call-chat-log { display: grid; justify-items: end; gap: .65rem; margin: 0; padding: 0; list-style: none; }
+.call-chat-log li { display: grid; justify-items: end; gap: .18rem; max-width: 92%; overflow-wrap: anywhere; }
+.call-chat-log li > span {
+  background: #dcefe8; color: #173d34; border-radius: .85rem .85rem .2rem .85rem;
+  padding: .5rem .7rem; font-size: .9rem; white-space: pre-wrap;
+}
+.call-chat-log small, .call-chat-hint, .call-chat-reply-heading span { color: #4e6961; font-size: .75rem; }
+.call-chat-footer { flex-shrink: 0; display: grid; gap: .4rem; border-top: 1px solid #deebe5; padding: .55rem 1rem .7rem; }
+.call-chat-reply-heading h3 { display: flex; align-items: center; gap: .3rem; font-size: .83rem; }
+.call-chat-replies {
+  display: flex; flex-wrap: wrap; gap: .35rem; max-height: clamp(3rem, 12dvh, 6.5rem);
+  overflow: auto; overscroll-behavior: contain; padding: .2rem .25rem .25rem;
+}
+.call-chat-replies button {
+  max-width: 100%; min-height: 2.15rem; padding: .35rem .65rem; border: 1px solid #bcd9cc;
+  border-radius: 1rem; background: #f1faf5; color: #195341; font-size: .79rem; text-align: left; overflow-wrap: anywhere;
+}
+.call-chat-replies button:hover:not(:disabled) { background: #dcefe8; border-color: #78ab95; }
+.call-chat-compose { display: flex; gap: .45rem; }
+.call-chat-compose input { min-height: 2.5rem; background: #f7faf9; }
+.call-chat-compose .button { flex-shrink: 0; }
+.call-chat-footer .audit-error { font-size: .8rem; }
 @media (max-width: 760px) {
-  .remote-audit-screen { grid-template-rows: auto minmax(0, 1fr); }
-  .remote-audit-body { display: block; overflow: auto; }
-  .remote-audit-body .call-testbed { min-height: 46vw; }
-  .audit-panel { overflow: visible; border-left: none; }
+  .remote-audit-body[data-panel-open=true] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 34%) minmax(0, 1fr); }
+  .remote-audit-body .audit-video-column, .remote-audit-body .call-testbed { min-height: 0; }
+  .audit-weight { gap: .4rem; padding: .4rem .7rem; }
+  .audit-sidebar { border-left: 0; }
+  .call-chat-replies button { min-height: 2.5rem; }
 }

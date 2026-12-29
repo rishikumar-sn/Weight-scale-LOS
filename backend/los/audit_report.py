@@ -67,7 +67,7 @@ def collect(conn, audit):
     for image in evidence:
         image["url"] = f"/api/v1/audits/{audit['id']}/evidence/{image['id']}"
     messages = conn.execute("""
-        SELECT m.id, u.name AS sender_name, m.content, m.language, m.sent_at, m.delivered_at, m.acknowledged_at
+        SELECT m.id, u.name AS sender_name, m.content, m.language, m.sent_at
         FROM call_messages m JOIN staff u ON u.id = m.sender_id
         WHERE m.call_id = %s ORDER BY m.sent_at, m.id
     """, (audit["call_id"],)).fetchall()
@@ -282,7 +282,9 @@ def render(conn, data, version):
     sections.append("<h2>Quick chat history</h2>")
     sections.extend(table([
         ("Sender", m["sender_name"]), ("Language", m["language"]), ("Message", m["content"]),
-        ("Sent", m["sent_at"]), ("Delivered", m["delivered_at"]), ("Acknowledged", m["acknowledged_at"]),
+        ("Sent", m["sent_at"]),
+        *[(label, m[field]) for label, field in (("Delivered", "delivered_at"), ("Acknowledged", "acknowledged_at"))
+          if m.get(field)],
     ]) for m in data["messages"])
     amendments = [e for e in data["activity"] if e["event_type"] == "audit.amended"]
     if amendments:

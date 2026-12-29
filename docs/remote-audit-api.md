@@ -54,14 +54,13 @@ A scan accepts `barcode`, `printed_packet_number`, `qr_code`, integer `packet_co
 | Method | Path | Contract |
 | --- | --- | --- |
 | POST | `/calls/{call_id}/messages` | Accepted auditor sends `request_id`, `language` (`en`, `ta`, or `hi`), and exactly one of `template_id` or plain-text `content`. |
-| GET | `/calls/{call_id}/messages` | Ordered messages with sender, text, language, status and sent, delivered, and acknowledged timestamps. |
-| POST | `/calls/{call_id}/messages/{message_id}/ack` | Machine sends reservation generation and `status: "DELIVERED"` or `"ACKNOWLEDGED"`. Delivery precedes acknowledgement. Identical retries preserve timestamps. |
+| GET | `/calls/{call_id}/messages` | Ordered messages with sender, text, language, sent timestamp, and `SENT` status. |
 | GET | `/quick-chat-templates?all_templates=true` | Enabled templates for auditors. Super Admin can request disabled templates too. |
 | POST / PUT | `/quick-chat-templates` / `/quick-chat-templates/{template_id}` | Super Admin sends `category`, `translations: {"en": "…", "ta": "…", "hi": "…"}`, and `enabled`. |
 | GET | `/audit-weight-policies` | Existing policies by target and scale precision. |
 | PUT | `/audit-weight-policies/{target}/{precision}` | Super Admin sends decimal `tolerance_g`, integer `fallback_samples` (0 or 3–20), and decimal `fallback_spread_g`. |
 
-Quick chat states are `SENT`, `DELIVERED`, and `ACKNOWLEDGED`. The exact sent translation is saved with the message. Changing a template affects future messages.
+The machine displays quick chat messages from the inbox. LOS saves the exact translation alongside the message. Changing a template affects future messages.
 
 ## Audit commands and decisions
 
@@ -101,7 +100,7 @@ Connect to the existing authorized, server-to-client `/calls/events` WebSocket. 
 | Event types | Payload and recovery |
 | --- | --- |
 | `call.weight.updated` | Latest weight response. Use `weight/latest` to recover. |
-| `call.message.created`, `call.message.delivered`, `call.message.acknowledged` | `message_id`. Load messages. |
+| `call.message.created` | `message_id`. Load messages. |
 | `audit.started` | `audit_id`. Load the session. |
 | `audit.action.requested`, `audit.action.received`, `audit.action.processing`, `audit.action.completed`, `audit.action.failed`, `audit.action.cancelled`, `audit.action.expired` | `action_id`, `audit_id`, `action_type`, `status`. Recover actions or pending commands. |
 | `audit.loan.identified` | `audit_id`, `audit_loan_id`. Reload auditor detail. |

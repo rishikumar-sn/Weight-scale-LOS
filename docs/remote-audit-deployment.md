@@ -42,4 +42,4 @@ npm --prefix frontend run test:calls
 npm --prefix frontend run test:remote-audit
 ```
 
-The optional synthetic LiveKit smoke test is documented in the [live calling deployment guide](live-calling-deployment.md). Physical scale, camera, scanner and operator acknowledgement acceptance takes place at the pilot branch.
+The optional synthetic LiveKit smoke test is documented in the [live calling deployment guide](live-calling-deployment.md). Physical scale, camera, scanner and operator inbox verification takes place at the pilot branch.

@@ -13,7 +13,7 @@ await server.listen()
 let browser
 try {
   browser = await chromium.launch()
-  for (const [width, height] of [[1366, 768], [1920, 1080]]) {
+  for (const [width, height] of [[1366, 768], [1920, 1080], [390, 844]]) {
     const page = await browser.newPage({ viewport: { width, height } })
     const errors = []
     page.on('pageerror', error => errors.push(error))
@@ -73,12 +73,16 @@ try {
       else if (path === '/audit-weight-policies') data = [{ target: 'EMPTY_PACKET', precision: 3, tolerance_g: '0.010' }]
       else if (path === '/quick-chat-templates') data = [{
         id: 'wait', category: 'General', translations: { en: 'Please wait.', ta: 'காத்திருக்கவும்.', hi: 'प्रतीक्षा करें।' },
+      }, {
+        id: 'packet', category: 'Packet verification', translations: { en: 'Show the packet.', ta: 'பொட்டலத்தைக் காட்டவும்.', hi: 'पैकेट दिखाएँ।' },
       }]
       else if (path === callBase + '/weight/latest') data = live()
       else if (path === callBase + '/messages') {
         if (method === 'POST') {
-          data = { ...body, id: 'msg', status: 'SENT' }
-          messages = [data]
+          assert.ok(body.request_id)
+          const content = body.template_id === 'wait' ? 'காத்திருக்கவும்.' : body.content
+          data = { ...body, content, id: crypto.randomUUID(), status: 'SENT', sent_at: new Date().toISOString() }
+          messages = [...messages, data]
         } else data = messages
       } else if (path === callBase + '/audits') {
         if (method === 'POST') audit = { id: auditId, status: 'IN_PROGRESS' }
@@ -100,16 +104,32 @@ try {
     })
 
     await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/#calls')
-    await page.getByRole('heading', { name: 'EMBSYS Remote Audit' }).waitFor({ timeout: 5000 }).catch(async error => {
+    const tabs = page.getByRole('tablist', { name: 'Call panels' })
+    await tabs.waitFor({ timeout: 5000 }).catch(async error => {
       throw new Error([error.message, ...errors.map(e => e.stack), await page.locator('body').innerText()].join('\n'))
     })
+    const auditTab = tabs.getByRole('tab', { name: 'Audit', exact: true })
+    const chatTab = tabs.getByRole('tab', { name: 'Chat', exact: true })
+    const sidebar = page.getByRole('complementary', { name: 'Call side panel' })
+    const videoFrame = page.locator('.call-testbed')
     await page.getByText('42.550', { exact: false }).first().waitFor()
     const body = await page.locator('.remote-audit-body').boundingBox()
-    const panel = await page.locator('.audit-panel').boundingBox()
-    const video = await page.locator('.call-testbed').boundingBox()
+    const panel = await sidebar.boundingBox()
+    const video = await videoFrame.boundingBox()
     const controls = await page.locator('.call-controls').boundingBox()
-    assert.ok(panel.width / body.width >= .33 && panel.width / body.width <= .37)
-    assert.ok(video.height > 300)
+    const narrow = width <= 760
+    if (!narrow) {
+      assert.ok(panel.width / body.width >= .33 && panel.width / body.width <= .37)
+      assert.ok(video.height > 300)
+    }
+    assert.equal(await auditTab.getAttribute('aria-selected'), String(narrow))
+    assert.equal(await chatTab.getAttribute('aria-selected'), String(!narrow))
+    const speaker = page.getByRole('button', { name: 'Mute speaker' })
+    assert.equal(await speaker.innerText(), '')
+    await speaker.hover()
+    await page.locator('.call-control-hint').filter({ hasText: /^Mute speaker$/ }).waitFor()
+    await speaker.click()
+    await page.getByRole('button', { name: 'Unmute speaker' }).waitFor()
     assert.ok(controls.y + controls.height <= height)
     assert.equal(await page.locator('video').evaluate(el => getComputedStyle(el).objectFit), 'contain')
 
@@ -119,12 +139,22 @@ try {
     await page.getByRole('button', { name: 'Full workspace' }).click()
     await page.waitForFunction(() => document.fullscreenElement?.classList.contains('call-screen'))
     await page.evaluate(() => document.exitFullscreen())
+    await auditTab.click()
+    await page.getByRole('heading', { name: 'EMBSYS Remote Audit' }).waitFor()
+    await page.getByRole('heading', { name: 'Call chat' }).waitFor({ state: 'hidden' })
     await page.getByRole('button', { name: 'Start Audit' }).click()
     await page.getByRole('button', { name: 'Scan Packet' }).click()
     await page.getByRole('button', { name: 'Confirm loan' }).click()
     await page.getByRole('tab', { name: 'Audit Checklist' }).click()
     await page.getByLabel('Target').selectOption('EMPTY_PACKET')
     assert.equal(await page.getByRole('button', { name: 'Capture measurement' }).isEnabled(), true)
+    await page.getByRole('button', { name: 'Hide side panel' }).click()
+    await sidebar.waitFor({ state: 'hidden' })
+    const enlargedVideo = await videoFrame.boundingBox()
+    assert.ok(narrow ? enlargedVideo.height > video.height : enlargedVideo.width > video.width)
+    await page.getByRole('button', { name: 'Open audit' }).click()
+    assert.equal(await page.getByRole('tab', { name: 'Audit Checklist' }).getAttribute('aria-selected'), 'true')
+    assert.equal(await page.getByLabel('Target').inputValue(), 'EMPTY_PACKET')
     stale = true
     send('call.weight.updated', live())
     await page.getByText('Stale', { exact: true }).waitFor()
@@ -141,14 +171,36 @@ try {
     send('call.active', { call: { ...call, server_time: new Date().toISOString() } })
     await page.getByRole('button', { name: 'Snapshot' }).click()
     assert.ok(actions.some(a => a.action_type === 'CAPTURE_EVIDENCE'))
-    await page.locator('summary').filter({ hasText: 'Quick chat' }).click()
+    await auditTab.press('ArrowRight')
+    assert.equal(await chatTab.getAttribute('aria-selected'), 'true')
+    await page.getByRole('heading', { name: 'EMBSYS Remote Audit' }).waitFor({ state: 'hidden' })
+    await page.getByRole('button', { name: 'Please wait.' }).waitFor()
+    await page.getByRole('button', { name: 'Show the packet.' }).waitFor()
+    const composer = page.getByRole('textbox', { name: 'Message to the machine operator' })
+    await composer.fill('Please hold the item steady.')
+    await auditTab.click()
+    await composer.waitFor({ state: 'hidden' })
+    assert.equal(await page.getByLabel('Target').inputValue(), 'EMPTY_PACKET')
+    await chatTab.click()
+    assert.equal(await composer.inputValue(), 'Please hold the item steady.')
+    await page.getByRole('button', { name: 'Hide chat' }).click()
+    await sidebar.waitFor({ state: 'hidden' })
+    await page.getByRole('button', { name: 'Open chat' }).click()
+    assert.equal(await composer.inputValue(), 'Please hold the item steady.')
+    await composer.press('Enter')
+    await page.getByRole('log').getByText('Please hold the item steady.').waitFor()
+    assert.equal(await composer.inputValue(), '')
+    assert.equal(messages[0].content, 'Please hold the item steady.')
+    await page.getByLabel('Machine display language').waitFor({ state: 'hidden' })
+    await page.getByRole('button', { name: 'Chat settings' }).click()
     await page.getByLabel('Machine display language').selectOption('ta')
+    await page.getByLabel('Reply category').selectOption('General')
+    await page.getByRole('button', { name: 'Chat settings' }).click()
     await page.getByRole('button', { name: 'காத்திருக்கவும்.' }).click()
-    assert.equal(messages[0].language, 'ta')
-    messages[0].status = 'ACKNOWLEDGED'
-    messages[0].acknowledged_at = new Date().toISOString()
-    send('call.message.acknowledged', { message_id: 'msg' })
-    await page.getByText('Acknowledged ·', { exact: false }).waitFor()
+    await page.getByRole('log').getByText('காத்திருக்கவும்.').waitFor()
+    assert.equal(messages[1].language, 'ta')
+    assert.equal(messages[1].template_id, 'wait')
+    await page.getByRole('log').getByText('Sent ·', { exact: false }).last().waitFor()
     assert.deepEqual(errors, [])
     await page.close()
     console.log(`Passed remote audit workspace at ${width}×${height}.`)
